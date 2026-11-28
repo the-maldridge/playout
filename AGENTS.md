@@ -31,6 +31,13 @@ First dev run needs an admin:
 back when the phase's definition of done passes. Don't commit, push, or merge
 without being asked; feature work never goes directly to `master`.
 
+History is linear. **Every merge into `master` is a strict fast-forward**:
+`git merge --ff-only <branch>`, never a merge commit. If `master` has moved
+since the branch was cut, rebase the branch onto `master` first
+(`git rebase master`), re-run `make all` on the rebased branch, then
+fast-forward. If `--ff-only` refuses, rebase. Never fall back to a merge
+commit.
+
 ## Workspace: framework developed in tandem
 
 The framework is developed alongside this application, and playout uses
