@@ -153,6 +153,12 @@ func (c *conn) readLoop() error {
 			st := m
 			c.status.Status = &st
 			c.status.AppliedVersion = m.Version
+			if n := len(m.Errors); n > 0 {
+				c.status.LastError, c.status.LastErrorAt = m.Errors[n-1], c.h.now()
+			}
+			if m.Failed != "" {
+				c.status.LastError, c.status.LastErrorAt = m.Failed, c.h.now()
+			}
 			c.mu.Unlock()
 		default:
 			c.h.o.log.Debug("ignoring unexpected message", "display", c.id, "type", m.Type())

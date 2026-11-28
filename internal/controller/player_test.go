@@ -2,13 +2,18 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/the-maldridge/webapp/webapptest"
 
 	"github.com/the-maldridge/playout/internal/controller/service"
 	"github.com/the-maldridge/playout/internal/player"
@@ -46,7 +51,7 @@ type realPlayer struct {
 	dir   string
 }
 
-func (la *liveApp) player(t *testing.T, id, token string) *realPlayer {
+func (la *liveApp) player(t *testing.T, id, token string, mod ...func(*player.ConnConfig)) *realPlayer {
 	t.Helper()
 	dir := t.TempDir()
 	cache, err := player.NewCache(filepath.Join(dir, "assets"), la.base, token, nil, nil)
@@ -55,11 +60,17 @@ func (la *liveApp) player(t *testing.T, id, token string) *realPlayer {
 	}
 	t.Cleanup(cache.Close)
 	sh := &shell{commits: map[string]int64{}}
-	conn, err := player.NewConn(player.ConnConfig{
+	cfg := player.ConnConfig{
 		Controller: la.base, DisplayID: id, Token: token, PlayerVersion: "test",
 		Screen: sh, Cache: cache, StatePath: filepath.Join(dir, "state.json"),
 		StatusInterval: 100 * time.Millisecond, ClockSpacing: 10 * time.Millisecond,
-	})
+		// Page checks never leave the test: every page loads.
+		PageClient: &http.Client{Transport: okWeb{}},
+	}
+	for _, f := range mod {
+		f(&cfg)
+	}
+	conn, err := player.NewConn(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,4 +187,52 @@ func TestPlayerAgainstController(t *testing.T) {
 		n := len(p1.states)
 		return n > 0 && p1.states[n-1].Mode == proto.ModePage && p1.states[n-1].Page.URL == "https://news.example/"
 	})
+}
+
+// okWeb answers every page check with an empty 200.
+type okWeb struct{}
+
+func (okWeb) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+}
+
+// downWeb fails every page check, as if the network had no route to it.
+type downWeb struct{}
+
+func (downWeb) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no route to host")
+}
+
+// TestPlayerFailureOnDashboard: a takeover a player cannot show leaves it
+// on its content, and the reason reaches the displays page.
+func TestPlayerFailureOnDashboard(t *testing.T) {
+	la := newLiveApp(t)
+	signInAdmin(t, la.App)
+	p := la.player(t, "lobby-1", createDisplay(t, la.App, "lobby-1"), func(c *player.ConnConfig) {
+		c.PageClient = &http.Client{Transport: downWeb{}}
+	})
+	la.waitOnline(t, 1)
+	la.control(t, url.Values{"target": {"display:lobby-1"}, "layer": {"intervention"}, "action": {"page"},
+		"url": {"https://news.example/"}})
+
+	eventually(t, "the failure in status", func() bool {
+		on := la.live.Hub().Online()
+		return len(on) == 1 && on[0].Status != nil && on[0].Status.Failed != ""
+	})
+	st := la.live.Hub().Online()[0]
+	if st.Status.Layer != proto.LayerFallback || st.LastError == "" {
+		t.Errorf("status %+v, last error %q", st.Status, st.LastError)
+	}
+	p.mu.Lock()
+	if n := len(p.commits) + len(p.states); n == 0 {
+		t.Error("nothing was shown")
+	}
+	p.mu.Unlock()
+
+	body := webapptest.Body(t, la.Get("/displays/"))
+	for _, want := range []string{"online", "blank (fallback)", "not showing what it was sent", "intervention page https://news.example/", "no route to host"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("displays page lacks %q", want)
+		}
+	}
 }

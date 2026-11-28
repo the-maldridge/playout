@@ -53,6 +53,12 @@
     event('error', { message: String(message) });
   }
 
+  // failed reports that a state could not be shown; the player falls back
+  // from it (to the content an intervention covers, or the fallback).
+  function failed(state, message) {
+    event('failed', { version: state.version, layer: state.layer, message: String(message) });
+  }
+
   // --- comparing states ---
 
   // stable renders a value as JSON with sorted keys, so two states compare
@@ -104,6 +110,10 @@
   }
 
   var loadTimeoutMS = 15000;
+  // A page that has not loaded by then fails, and the player falls back
+  // from it; with the player's page check (PageTimeout, also 8 s) and the
+  // controller's prepare wait, a failing page is left within ~10 s.
+  var pageTimeoutMS = 8000;
 
   // loadMedia builds an <img> or a muted, looping <video> for an asset and
   // resolves to {el, ok} once its first frame can be drawn, or it failed.
@@ -353,10 +363,11 @@
       f.addEventListener('load', function () { resolve(true); }, { once: true });
     });
     f.src = url;
-    return withTimeout(p, loadTimeoutMS, false).then(function (ok) {
-      if (!ok) {
-        error('page did not load within ' + loadTimeoutMS + 'ms: ' + url);
-      }
+    // Resolves to why the page cannot be shown, or null. Only a page that
+    // never loads is caught here: a frame's load event fires for error
+    // pages and refused frames too, which the player checks before.
+    return withTimeout(p, pageTimeoutMS, false).then(function (ok) {
+      return ok ? null : 'the page did not load within ' + pageTimeoutMS / 1000 + 's';
     });
   };
 
@@ -492,11 +503,17 @@
     discard(pending);
     var entry = newScene(state, key);
     pending = entry;
-    entry.loaded.then(function () {
+    entry.loaded.then(function (err) {
       if (pending !== entry) {
         return;
       }
       pending = null;
+      if (err) {
+        // Keep what is on screen; the player decides what comes instead.
+        discard(entry);
+        failed(entry.state, err);
+        return;
+      }
       reveal(entry);
     });
   }
@@ -514,10 +531,19 @@
       entry = newScene(state, key);
     }
     prepared[id] = entry;
-    entry.loaded.then(function () {
-      if (prepared[id] === entry) {
-        event('ready', { id: id });
+    entry.loaded.then(function (err) {
+      if (prepared[id] !== entry) {
+        return;
       }
+      if (err) {
+        // No ready: the controller sends the state plainly instead, and
+        // apply reports the failure if it happens again.
+        delete prepared[id];
+        discard(entry);
+        error('prepare ' + id + ': ' + err);
+        return;
+      }
+      event('ready', { id: id });
     });
   }
 

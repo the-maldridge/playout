@@ -43,6 +43,10 @@ type DisplayStatus struct {
 	PlayerVersion  string
 	AppliedVersion int64         // from hello, then from each status
 	Status         *proto.Status // the last status report, nil before one
+	// LastError is the most recent error a status reported, and when. A
+	// status reports each error once, so it is kept here.
+	LastError   string
+	LastErrorAt time.Time
 }
 
 // SwitchResult reports a prepare/commit switch.

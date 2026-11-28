@@ -19,6 +19,7 @@ import (
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
 
+	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
 	"github.com/the-maldridge/playout/internal/controller/service"
@@ -65,6 +66,8 @@ type live interface {
 	Push(ids ...string) []string
 	// Revoke disconnects a display whose credentials were revoked.
 	Revoke(id string) bool
+	// Online reports the connected displays and their last status.
+	Online() []hub.DisplayStatus
 }
 
 type module struct {
@@ -135,6 +138,13 @@ type row struct {
 	Token     *auth.APIToken // the live player token, nil if none
 	Seen      string         // LastSeen, formatted; empty for never
 	TokenUsed string         // the token's last use, formatted
+
+	// From the live connection; Online false when not connected.
+	Online      bool
+	Showing     string // what the display shows: mode and layer
+	Failed      string // why it is not showing what it was sent
+	LastError   string
+	LastErrorAt string
 }
 
 // formatTime renders an optional timestamp for a page. It is done here
@@ -163,9 +173,26 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	online := map[string]hub.DisplayStatus{}
+	for _, s := range m.live.Online() {
+		online[s.ID] = s
+	}
 	rows := make([]row, 0, len(ds))
 	for _, d := range ds {
 		rw := row{Display: d, Seen: formatTime(d.LastSeen, "2006-01-02 15:04:05")}
+		if s, ok := online[d.ID]; ok {
+			rw.Online = true
+			rw.Seen = formatTime(&s.LastSeen, "2006-01-02 15:04:05")
+			if st := s.Status; st != nil {
+				rw.Showing = st.Mode
+				if st.Layer != "" {
+					rw.Showing += " (" + st.Layer + ")"
+				}
+				rw.Failed = st.Failed
+			}
+			rw.LastError = s.LastError
+			rw.LastErrorAt = formatTime(&s.LastErrorAt, "2006-01-02 15:04:05")
+		}
 		// groups is ordered by name, so the tags are too.
 		for _, g := range groups {
 			if slices.Contains(members[d.ID], g.ID) {

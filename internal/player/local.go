@@ -28,13 +28,14 @@ import (
 
 // Event is a message from the shell page: POST /t/<token>/event.
 type Event struct {
-	Type    string `json:"type"` // "ready", "slide", "shown", "error", "selftest"
+	Type    string `json:"type"` // "ready", "slide", "shown", "failed", "error", "selftest"
 	AtMS    int64  `json:"at_ms"`
 	ID      string `json:"id,omitempty"`      // ready: the prepare it answers
 	Idx     int    `json:"idx,omitempty"`     // slide: the playlist index now showing
 	Version int64  `json:"version,omitempty"` // slide, shown
 	Mode    string `json:"mode,omitempty"`    // shown
-	Message string `json:"message,omitempty"` // error
+	Layer   string `json:"layer,omitempty"`   // shown, failed
+	Message string `json:"message,omitempty"` // error, failed
 
 	// selftest
 	Pass   bool     `json:"pass,omitempty"`

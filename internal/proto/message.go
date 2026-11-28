@@ -74,8 +74,15 @@ type Pong struct {
 }
 
 // Status is the player's periodic report.
+//
+// Version is the controller's state the player is following. Mode and
+// Layer are what it shows, which differ from that state while it has
+// failed: Failed then says why, and the player shows the content the
+// intervention covers, or the fallback graphic, until a retry succeeds.
 type Status struct {
 	Mode         string   `json:"mode"`
+	Layer        string   `json:"layer,omitempty"`
+	Failed       string   `json:"failed,omitempty"`
 	Version      int64    `json:"version"`
 	ItemID       string   `json:"item_id"`       // asset on screen, playlist mode
 	CachePending int      `json:"cache_pending"` // assets still downloading

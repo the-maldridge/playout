@@ -256,6 +256,40 @@ deviations from the design, and a log per phase.
   - **Deferred:** while a display shows its content because an
     intervention failed, it may show a bar along the bottom saying the
     content is stale. Not built; to be designed later.
+  - **How (Phase 9).** Each state has a chain of levels: an
+    intervention, then its `Content` (with the intervention's `Version`
+    and `Fallback`), then the fallback (a blank, layer `fallback`, with
+    the fallback graphic if it is cached within `BlankWait`, else black).
+    The player (`internal/player/apply.go`) shows the first level that
+    passes its check and keeps the screen as it is until then. A
+    playlist's check is its download; a page's is `CheckPage`; a blank
+    always passes.
+  - A level below the top is reported in `status.failed` (the reasons,
+    joined) and shown on the displays page. The whole chain is retried
+    after 30 s, doubling to 5 min; a new state or a success resets that.
+  - A failure the shell sees in what is on screen (`failed` event: a
+    page that never loads, a full navigation that fails) moves down one
+    level. One about a version or layer no longer shown is ignored.
+  - Prepare resolves the chain too, so a takeover whose page is down is
+    prepared, and committed on time, as its content: nothing visibly
+    changes.
+- **Pages are checked by the Go player before they are shown**
+  (`CheckPage`), because the shell cannot tell: a frame's load event
+  fires for error pages and for refused frames alike. It GETs the page
+  with the WebView's kind of user agent, no cookies, within
+  `PageTimeout` (8 s), following redirects. It fails on a network error,
+  a final status of 400 or more, and, for a framed page, any
+  `X-Frame-Options` or a CSP `frame-ancestors` without `*`, `http:`, or
+  `127.0.0.1`. Limits: a page that answers the probe but not the
+  WebView, or depends on cookies, passes; the shell then fails it if it
+  has not loaded within 8 s (`pageTimeoutMS`; local media keep 15 s). A
+  page that loads but shows its own error passes.
+- **Status reports the shown layer and the failure**: `proto.Status`
+  gains `layer` and `failed`. `Version` stays the controller's state the
+  player follows; `mode`/`layer` are what is on screen. The hub keeps the
+  last error (the last of `errors`, else `failed`) and its time in
+  `DisplayStatus`, and the displays page shows online/offline, what is
+  shown, why it is not what was sent, and the last error.
 - **Broken stored states degrade on the controller as well.** An
   intervention that cannot be built (a row edited by hand) leaves the
   content showing, and broken content shows the fallback. Both are logged.
@@ -330,8 +364,9 @@ deviations from the design, and a log per phase.
 - **A media error keeps the current item up** and the schedule running;
   the failed item is skipped when its turn comes, and an `error` event is
   posted. The very first item failing leaves black until the next item.
-  The Phase 6 failure rules (failed content shows the fallback and
-  retries; a failed intervention drops to its `Content`) are Phase 9 work.
+  A failed item inside a playlist stays this way in Phase 9: the failure
+  rules below act on whole states (a download that fails, a page that
+  cannot be shown), not on one item that will not decode.
 - **Shell events add `shown`** (a scene is on screen: mode and version) and
   `selftest`, besides `ready`, `slide`, and `error`. Events carry `at_ms`
   in server time, for the Phase 8 sync measurement.
@@ -342,8 +377,21 @@ deviations from the design, and a log per phase.
   allows frames from `http:` and `https:` only. A site that forbids
   framing (`X-Frame-Options`, `frame-ancestors`) shows its error page;
   that is what full navigation is for.
-- **Full-navigation takeover is not in Phase 7.** A `navigate: true` page
-  is framed like any other until Phase 9 implements §6.5.
+- **Full navigation (Phase 9, §6.5)** is driven by `Player`, not the
+  shell.
+  - The shell first fades in a black cover state; 100 ms after the fade,
+    the window navigates to the page. A newer state cancels a navigation
+    still waiting (a generation counter).
+  - While away, a prepare is answered `ready` by the player itself (there
+    is nothing to load), and a commit navigates back to the shell at its
+    `at_ms`. The shell's hello applies the state. A hello from the shell
+    being left is ignored.
+  - A navigation that fails (glaze `NavigationFailed`) or has not finished
+    within `NavTimeout` (15 s) returns to the shell and is reported as a
+    `failed` event, which takes the display down a level.
+  - Coming back reloads the shell (the one reload AGENTS allows), so the
+    GTK background shows for about one frame (100 ms) before the content
+    cuts in without a fade.
 - **Player flags.**
   - The cache defaults to `os.UserCacheDir()/playout-player`
     (`~/.cache/playout-player`), not `signage-player`, matching the
@@ -416,8 +464,9 @@ deviations from the design, and a log per phase.
     shows without it, since a blank is meant to apply at once.
   - The covered `Content` and the `Fallback` image are downloaded in the
     background, never waited for.
-  - A failed download is reported in the next `status` and retried every
-    5 s while the state is still wanted.
+  - A state that cannot be shown follows the failure rules (Phase 9,
+    below): from Phase 9 a failed download no longer keeps the old
+    state up.
 - **Prepare is answered only if the assets are cached within 4 s**, under
   the hub's 5 s ready timeout. Otherwise the player stays silent, and the
   hub sends a plain state. A prepare while the shell has not loaded also
@@ -1359,3 +1408,80 @@ Deviations: `Position` wrapping, durable saves, per-connection versions, when a 
 deadline, clock rounds, backoff on refusal, cache verification and GC,
 player configuration, the saved state's path, and the URL helpers (see
 Deviations).
+
+### Phase 9: takeover and blank end to end
+
+Built:
+- `internal/player/apply.go` (split out of `conn.go`): the failure chain
+  (`chain`, `check`, `resolve`), the applier, retries with backoff,
+  `prepare` and `committed` through the same chain, `failed` events from
+  the shell, status with the shown layer and the failure.
+- `internal/player/pagecheck.go`: `CheckPage`.
+- `Player`: full navigation (cover, navigate, return, timeout, prepare and
+  commit while away); `Page` gains `Navigate`; `New` takes the shell URL;
+  `Navigation` is wired to glaze's `OnNavigation` in `cmd/player`.
+- Shell: a page that has not loaded within 8 s is not revealed; the shell
+  posts `failed` and keeps what is on screen. A prepare that fails sends
+  no `ready`.
+- `proto.Status` gains `layer` and `failed`; the hub keeps the last error;
+  the displays page has a Status column.
+- Prepare/commit with the offscreen preload and delayed flip were already
+  in place from Phases 7–8; blank with a static image too.
+
+Verified:
+- Unit tests:
+  - **CheckPage**, against a local server: XFO DENY and SAMEORIGIN,
+    `frame-ancestors` none, self, `*`, and loopback, other CSPs,
+    redirects, 404, 502, full navigation ignoring framing, a timeout, a
+    closed port.
+  - **conn**: content failing to the fallback graphic and recovering on
+    retry; an intervention falling to its content on its own epoch, then
+    back to the page once the site answers; the whole chain (a refused
+    frame over a 404 dashboard shows the fallback; full navigation of the
+    same page works; no content goes straight to the fallback); shell
+    failures moving down one level at a time, ignoring stale ones, and
+    nothing below the fallback; a prepare resolved as the content.
+  - **player**: full navigation (cover then navigate; same page again is
+    a no-op; a stray hello ignored; prepare answered while away; commit
+    returns to the shell, whose hello applies the state; a failed and a
+    timed-out navigation return and report `failed`); a superseded cover
+    does not navigate.
+  - Mutation checks fail the matching tests: no X-Frame-Options check, no
+    content level, a shell failure not moving down, no retry, navigation
+    failures ignored, a superseded cover still navigating.
+- `TestPlayerFailureOnDashboard` (`internal/controller`): a takeover whose
+  page cannot be reached leaves the player on its fallback, and the
+  reason reaches the hub and the displays page.
+- Real binaries, a controller and two players set up as in Phase 8, with a
+  local test server for the pages. The players ran inside a nested
+  `Xephyr :5` server: on `:0` they were on a hidden workspace, where
+  WebKit stops painting and window captures go stale. Windows captured at
+  10 fps and classified by colour:
+  - An embeddable page taken over on the group: both players faded from
+    the slide to the page in the same frame; no white or loading frame.
+  - An `X-Frame-Options: DENY` page with full navigation: both faded to
+    black (500 ms) and showed the page in the same frame. Clear override:
+    both returned on the slide the epoch dictates (green, 5.5 s in), in
+    the same frame, after one black frame (the shell reload).
+  - A refused URL: nothing visibly changed (prepared as the content), and
+    the displays page showed the reason for both. A URL that never
+    answers: the slideshow ran on in sync; the hub fell back to a plain
+    state after its ready timeout and the player gave up after 8 s, 9 s
+    after the post.
+  - A page that answers the probe but hangs the WebView: the shell failed
+    it after 8 s, the player went back to the content, about 13 s after
+    the post (the hub's prepare wait, then the shell's). Before the
+    shell's page timeout was cut from 15 s to 8 s, this took 20 s.
+  - Blank black, then blank with an image, then a playlist: fades to black,
+    to the image, and back to the slides, in step on both.
+- `make all`, `make player-nocgo`, `go test -race ./...`, and
+  `player -selftest -headless` pass.
+
+Not done:
+- The stale-content bar (deferred by the owner).
+- While a page that answers the probe but not the WebView is retried, the
+  dashboard briefly shows the intervention as shown (the check passes)
+  until the shell fails it again.
+
+Deviations: the failure chain, page checks, full navigation, the shell's
+page timeout, status fields (see Deviations).

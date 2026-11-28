@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ type fakeScreen struct {
 	mu       sync.Mutex
 	states   []proto.State
 	commits  []string
+	preps    []proto.State
 	clock    int64
 	noReady  bool
 	notReady bool // the shell has not loaded
@@ -48,6 +50,9 @@ func (f *fakeScreen) SetState(st proto.State) {
 func (f *fakeScreen) Prepare(id string, st proto.State) bool {
 	f.mu.Lock()
 	no, notReady := f.noReady, f.notReady
+	if !notReady {
+		f.preps = append(f.preps, st)
+	}
 	f.mu.Unlock()
 	if notReady {
 		return false
@@ -201,7 +206,40 @@ func (f *fakeCtrl) accept(t *testing.T) *ctrlConn {
 	return nil
 }
 
+// fakeWeb answers the page checks: every page loads, except hosts set to
+// fail ("down": a connection error, "deny": X-Frame-Options, "404").
+type fakeWeb struct {
+	mu    sync.Mutex
+	hosts map[string]string
+}
+
+func (w *fakeWeb) set(host, how string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.hosts == nil {
+		w.hosts = map[string]string{}
+	}
+	w.hosts[host] = how
+}
+
+func (w *fakeWeb) RoundTrip(r *http.Request) (*http.Response, error) {
+	w.mu.Lock()
+	how := w.hosts[r.URL.Hostname()]
+	w.mu.Unlock()
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}
+	switch how {
+	case "down":
+		return nil, errors.New("connection refused")
+	case "deny":
+		resp.Header.Set("X-Frame-Options", "DENY")
+	case "404":
+		resp.StatusCode = 404
+	}
+	return resp, nil
+}
+
 type connTest struct {
+	web    *fakeWeb
 	ctrl   *fakeCtrl
 	screen *fakeScreen
 	conn   *Conn
@@ -226,7 +264,9 @@ func startConn(t *testing.T, ctrl *fakeCtrl, dir string, mod func(*ConnConfig)) 
 	cache.RetryWait = 10 * time.Millisecond
 	t.Cleanup(cache.Close)
 	screen := newFakeScreen()
+	web := &fakeWeb{}
 	cfg := ConnConfig{
+		PageClient: &http.Client{Transport: web},
 		Controller: ctrl.URL, DisplayID: "east", Token: ctrl.token, Screen: screen, Cache: cache,
 		StatePath: filepath.Join(dir, "state.json"), Log: testLog(t),
 		StatusInterval: 100 * time.Millisecond, ClockSpacing: 10 * time.Millisecond,
@@ -242,7 +282,7 @@ func startConn(t *testing.T, ctrl *fakeCtrl, dir string, mod func(*ConnConfig)) 
 	}
 	screen.conn = conn
 	ctx, cancel := context.WithCancel(context.Background())
-	ct := &connTest{ctrl: ctrl, screen: screen, conn: conn, cache: cache, dir: dir, stop: cancel, done: make(chan struct{})}
+	ct := &connTest{web: web, ctrl: ctrl, screen: screen, conn: conn, cache: cache, dir: dir, stop: cancel, done: make(chan struct{})}
 	conn.Resume()
 	go func() {
 		defer close(ct.done)
@@ -341,42 +381,210 @@ func TestConnNewerStateSupersedes(t *testing.T) {
 	}
 }
 
-// A state whose download fails keeps the current one up, reports the
-// error, and is retried until it succeeds.
-func TestConnRetriesFailedAssets(t *testing.T) {
+// Content whose download fails shows the fallback graphic and says why,
+// and is retried until it can be shown (NOTES, Phase 6 failure rules).
+func TestConnContentFailsToFallback(t *testing.T) {
 	ctrl := newFakeCtrl(t)
 	var mu sync.Mutex
 	fail := true
 	ctrl.hook = func(name string, n int, w http.ResponseWriter) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		if fail {
+		if fail && !strings.HasPrefix(name, fallbackID) {
 			http.Error(w, "down", http.StatusServiceUnavailable)
+			return true
 		}
-		return fail
+		return false
 	}
 	ct := startConn(t, ctrl, "", nil)
 	ct.cache.Attempts = 1
 	c := ctrl.accept(t)
-	c.send(t, proto.StateMsg{State: pageState(1, "https://x.example/")})
-	ct.screen.waitFor(t, "the page", func(f *fakeScreen) bool { return len(f.states) == 1 })
+	fb := ctrl.add([]byte("fallback graphic"), "png")
 	a := ctrl.add([]byte("later"), "jpg")
-	c.send(t, proto.StateMsg{State: playlistState(2, a)})
-	st := next[proto.Status](t, c)
-	for len(st.Errors) == 0 {
-		st = next[proto.Status](t, c)
+	st := playlistState(2, a)
+	st.Fallback = &fb
+	c.send(t, proto.StateMsg{State: st})
+	ct.screen.waitFor(t, "the fallback", func(f *fakeScreen) bool { return len(f.states) == 1 })
+	if got := ct.screen.last(); got.Layer != proto.LayerFallback || got.Mode != proto.ModeBlank ||
+		got.BlankAsset == nil || got.BlankAsset.ID != fb.ID || got.Version != 2 {
+		t.Errorf("shown %+v", got)
 	}
-	if st.Version != 1 || !strings.Contains(st.Errors[0], "HTTP 503") {
-		t.Errorf("status while failing %+v", st)
+	s := statusUntil(t, c, "a failure", func(s proto.Status) bool { return s.Failed != "" })
+	if s.Version != 2 || s.Layer != proto.LayerFallback || !strings.Contains(s.Failed, "content playlist: download") ||
+		!strings.Contains(s.Failed, "HTTP 503") {
+		t.Errorf("status while failing %+v", s)
 	}
 	mu.Lock()
 	fail = false
 	mu.Unlock()
-	ct.screen.waitFor(t, "the playlist", func(f *fakeScreen) bool { return len(f.states) == 2 })
-	if ct.screen.last().Version != 2 {
-		t.Errorf("shown %+v", ct.screen.last())
+	ct.screen.waitFor(t, "the playlist", func(f *fakeScreen) bool {
+		return f.states[len(f.states)-1].Mode == proto.ModePlaylist
+	})
+	statusUntil(t, c, "recovery", func(s proto.Status) bool { return s.Failed == "" && s.Layer == proto.LayerContent })
+}
+
+// statusUntil returns the first status that satisfies cond.
+func statusUntil(t *testing.T, c *ctrlConn, what string, cond func(proto.Status) bool) proto.Status {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s := next[proto.Status](t, c); cond(s) {
+			return s
+		}
+	}
+	t.Fatalf("no status with %s", what)
+	return proto.Status{}
+}
+
+// intervention is a page intervention over a playlist, with a fallback.
+func intervention(v int64, url string, navigate bool, content *proto.State, fb *proto.Asset) proto.State {
+	st := proto.State{Version: v, Mode: proto.ModePage, Layer: proto.LayerIntervention,
+		Page: &proto.Page{URL: url, Navigate: navigate}, Fallback: fb}
+	if content != nil {
+		c := *content
+		c.Version, c.Fallback = 0, nil
+		st.Content = &c
+	}
+	return st
+}
+
+// An intervention that cannot be shown shows the content it covers, on
+// its own epoch, and is retried until it can.
+func TestConnInterventionFallsBackToContent(t *testing.T) {
+	ct := startConn(t, nil, "", nil)
+	c := ct.ctrl.accept(t)
+	a := ct.ctrl.add([]byte("slide"), "jpg")
+	content := playlistState(0, a)
+	content.Playlist.EpochMS = 777
+	ct.web.set("down.example", "down")
+	c.send(t, proto.StateMsg{State: intervention(5, "https://down.example/", false, &content, nil)})
+	ct.screen.waitFor(t, "the content", func(f *fakeScreen) bool { return len(f.states) == 1 })
+	got := ct.screen.last()
+	if got.Layer != proto.LayerContent || got.Mode != proto.ModePlaylist || got.Playlist.EpochMS != 777 || got.Version != 5 {
+		t.Errorf("shown %+v", got)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("the content level is not a valid state: %v", err)
+	}
+	s := statusUntil(t, c, "the failure", func(s proto.Status) bool { return s.Failed != "" })
+	if s.Version != 5 || s.Layer != proto.LayerContent || s.Mode != proto.ModePlaylist ||
+		!strings.Contains(s.Failed, "intervention page https://down.example/: ") {
+		t.Errorf("status %+v", s)
+	}
+	if ap := ct.conn.Applied(); ap == nil || ap.Layer != proto.LayerIntervention {
+		t.Errorf("applied %+v: the controller's state is still the intervention", ap)
+	}
+
+	// The site comes back: the retry shows it.
+	ct.web.set("down.example", "")
+	ct.screen.waitFor(t, "the page", func(f *fakeScreen) bool {
+		return f.states[len(f.states)-1].Mode == proto.ModePage
+	})
+	statusUntil(t, c, "recovery", func(s proto.Status) bool { return s.Failed == "" && s.Layer == proto.LayerIntervention })
+}
+
+func TestConnFailureChain(t *testing.T) {
+	ct := startConn(t, nil, "", nil)
+	c := ct.ctrl.accept(t)
+	fb := ct.ctrl.add([]byte("graphic"), "png")
+	dash := pageState(0, "https://dash.example/")
+	ct.web.set("news.example", "deny")
+	ct.web.set("dash.example", "404")
+
+	// A framed page that refuses framing, over a dashboard that is gone:
+	// both fail, and the fallback graphic shows.
+	c.send(t, proto.StateMsg{State: intervention(3, "https://news.example/", false, &dash, &fb)})
+	ct.screen.waitFor(t, "the fallback", func(f *fakeScreen) bool { return len(f.states) == 1 })
+	if got := ct.screen.last(); got.Layer != proto.LayerFallback || got.BlankAsset == nil || got.BlankAsset.ID != fb.ID {
+		t.Errorf("shown %+v", got)
+	}
+	s := statusUntil(t, c, "the failure", func(s proto.Status) bool { return s.Failed != "" })
+	if !strings.Contains(s.Failed, "refuses to be shown in a frame") || !strings.Contains(s.Failed, "HTTP 404") {
+		t.Errorf("failed %q", s.Failed)
+	}
+
+	// With full navigation, framing does not matter.
+	c.send(t, proto.StateMsg{State: intervention(4, "https://news.example/", true, &dash, &fb)})
+	ct.screen.waitFor(t, "the navigated page", func(f *fakeScreen) bool {
+		return f.states[len(f.states)-1].Mode == proto.ModePage
+	})
+
+	// No content under an intervention: straight to the fallback.
+	ct.web.set("gone.example", "down")
+	c.send(t, proto.StateMsg{State: intervention(5, "https://gone.example/", false, nil, &fb)})
+	ct.screen.waitFor(t, "the fallback again", func(f *fakeScreen) bool {
+		return f.states[len(f.states)-1].Layer == proto.LayerFallback && f.states[len(f.states)-1].Version == 5
+	})
+}
+
+// A failure the shell sees moves the display down one level at a time.
+func TestConnShellFailure(t *testing.T) {
+	ct := startConn(t, nil, "", func(c *ConnConfig) { c.RetryWait = time.Hour })
+	c := ct.ctrl.accept(t)
+	dash := pageState(0, "https://dash.example/")
+	c.send(t, proto.StateMsg{State: intervention(8, "https://news.example/", false, &dash, nil)})
+	ct.screen.waitFor(t, "the intervention", func(f *fakeScreen) bool { return len(f.states) == 1 })
+
+	ct.conn.ShellEvent(Event{Type: "failed", Version: 7, Layer: proto.LayerIntervention, Message: "old news"})
+	ct.conn.ShellEvent(Event{Type: "failed", Version: 8, Layer: proto.LayerContent, Message: "not on screen"})
+	time.Sleep(50 * time.Millisecond)
+	ct.screen.mu.Lock()
+	if n := len(ct.screen.states); n != 1 {
+		t.Errorf("a failure of something not on screen changed it: %d states", n)
+	}
+	ct.screen.mu.Unlock()
+
+	ct.conn.ShellEvent(Event{Type: "failed", Version: 8, Layer: proto.LayerIntervention, Message: "the page did not load"})
+	ct.screen.waitFor(t, "the content", func(f *fakeScreen) bool { return len(f.states) == 2 })
+	if got := ct.screen.last(); got.Layer != proto.LayerContent || got.Page.URL != "https://dash.example/" {
+		t.Errorf("shown %+v", got)
+	}
+	ct.conn.ShellEvent(Event{Type: "failed", Version: 8, Layer: proto.LayerContent, Message: "this too"})
+	ct.screen.waitFor(t, "the fallback", func(f *fakeScreen) bool { return len(f.states) == 3 })
+	if got := ct.screen.last(); got.Layer != proto.LayerFallback || got.BlankAsset != nil {
+		t.Errorf("shown %+v", got)
+	}
+	s := statusUntil(t, c, "both failures", func(s proto.Status) bool { return strings.Contains(s.Failed, "this too") })
+	if !strings.Contains(s.Failed, "intervention page https://news.example/: the page did not load") {
+		t.Errorf("failed %q", s.Failed)
+	}
+	// The fallback has nothing below it.
+	ct.conn.ShellEvent(Event{Type: "failed", Version: 8, Layer: proto.LayerFallback, Message: "black"})
+	time.Sleep(50 * time.Millisecond)
+	ct.screen.mu.Lock()
+	if n := len(ct.screen.states); n != 3 {
+		t.Errorf("states %d", n)
+	}
+	ct.screen.mu.Unlock()
+}
+
+// A takeover whose page is down is prepared as the content it covers, so
+// the switch still commits on time and nothing visibly changes.
+func TestConnPrepareFallsBack(t *testing.T) {
+	ct := startConn(t, nil, "", nil)
+	c := ct.ctrl.accept(t)
+	dash := pageState(0, "https://dash.example/")
+	ct.web.set("down.example", "down")
+	c.send(t, proto.Prepare{ID: "s1", State: intervention(2, "https://down.example/", false, &dash, nil)})
+	if r := next[proto.Ready](t, c); r.ID != "s1" {
+		t.Fatalf("ready %+v", r)
+	}
+	ct.screen.mu.Lock()
+	prep := ct.screen.preps[len(ct.screen.preps)-1]
+	ct.screen.mu.Unlock()
+	if prep.Layer != proto.LayerContent || prep.Page.URL != "https://dash.example/" {
+		t.Errorf("prepared %+v", prep)
+	}
+	c.send(t, proto.Commit{ID: "s1", AtMS: 1})
+	s := statusUntil(t, c, "the failure", func(s proto.Status) bool { return s.Failed != "" })
+	if s.Version != 2 || s.Layer != proto.LayerContent {
+		t.Errorf("status %+v", s)
 	}
 }
+
+// fallbackID prefixes the file name the fallback graphic is stored under
+// in TestConnContentFailsToFallback.
+var fallbackID = hexSHA([]byte("fallback graphic"))
 
 func TestConnBlankDoesNotWaitLong(t *testing.T) {
 	ctrl := newFakeCtrl(t)

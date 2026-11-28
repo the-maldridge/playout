@@ -112,7 +112,7 @@ func run() (int, error) {
 	defer local.Close()
 
 	var win *player.Window
-	p := player.New(pageFunc(func(js string) { win.Eval(js) }), log)
+	p := player.New(windowPage{&win}, local.ShellURL(), log)
 	local.OnHello = p.Hello
 	local.OnEvent = p.Event
 
@@ -123,6 +123,7 @@ func run() (int, error) {
 			if e.Kind == glaze.NavigationFailed {
 				log.Warn("navigation failed", "url", e.URL, "error", e.Err)
 			}
+			p.Navigation(e.Kind == glaze.NavigationFailed, e.URL, e.Err)
 		},
 		OnClose: func() { win.Terminate() },
 	})
@@ -231,7 +232,9 @@ func run() (int, error) {
 	return exit, nil
 }
 
-// pageFunc adapts a function to player.Page.
-type pageFunc func(string)
+// windowPage is the window as a player.Page. It holds a pointer to the
+// variable because the player is made before the window.
+type windowPage struct{ w **player.Window }
 
-func (f pageFunc) Eval(js string) { f(js) }
+func (p windowPage) Eval(js string)      { (*p.w).Eval(js) }
+func (p windowPage) Navigate(url string) { (*p.w).Navigate(url) }

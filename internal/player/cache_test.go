@@ -133,6 +133,11 @@ func (m *mediaServer) add(data []byte, ext string) proto.Asset {
 	return a
 }
 
+func hexSHA(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
 func newTestCache(t *testing.T, m *mediaServer) *Cache {
 	t.Helper()
 	c, err := NewCache(filepath.Join(t.TempDir(), "assets"), m.URL, m.token, nil, testLog(t))

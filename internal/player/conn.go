@@ -2,14 +2,12 @@ package player
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -55,9 +53,14 @@ type ConnConfig struct {
 	BlankWait  time.Duration
 	BackoffMin time.Duration // first reconnect wait [1 s]
 	BackoffMax time.Duration // longest reconnect wait [15 s]
-	// RetryWait is the pause before trying again to fetch the assets of a
-	// state whose download failed [5 s].
+	// RetryWait is the wait before trying a failed state again [30 s]; it
+	// doubles with each failure of the same state, up to RetryMax [5 min].
 	RetryWait time.Duration
+	RetryMax  time.Duration
+	// PageTimeout bounds the check of a page before it is shown [8 s].
+	PageTimeout time.Duration
+	// PageClient makes the page checks; nil is a default client.
+	PageClient *http.Client
 	// StableAfter is how long a connection must last for the reconnect
 	// backoff to start again from BackoffMin [10 s].
 	StableAfter time.Duration
@@ -76,7 +79,9 @@ func (c *ConnConfig) defaults() {
 	set(&c.BlankWait, 5*time.Second)
 	set(&c.BackoffMin, time.Second)
 	set(&c.BackoffMax, 15*time.Second)
-	set(&c.RetryWait, 5*time.Second)
+	set(&c.RetryWait, 30*time.Second)
+	set(&c.RetryMax, 5*time.Minute)
+	set(&c.PageTimeout, 8*time.Second)
 	set(&c.StableAfter, 10*time.Second)
 	if c.ClockSamples <= 0 {
 		c.ClockSamples = 5
@@ -92,15 +97,8 @@ func (c *ConnConfig) defaults() {
 // maxErrors bounds the errors kept between two status reports.
 const maxErrors = 10
 
-// Conn keeps a player connected to the controller (DESIGN 6.2) and applies
-// what it is sent.
-//
-// States reach the screen two ways. A plain state is applied by a single
-// worker once the assets it shows are cached (a page at once; a blank
-// after at most BlankWait), the current content staying up until then; a
-// newer state supersedes one still waiting. A prepare is fetched within
-// PrepareTimeout and handed to the shell, whose ready is passed on, and the
-// commit then shows it at the controller's time.
+// Conn keeps a player connected to the controller (DESIGN 6.2) and shows
+// what it is sent (apply.go).
 //
 // Versions are checked within a connection, where they matter: a state
 // pushed between a prepare and its commit makes the commit stale. The first
@@ -111,17 +109,42 @@ type Conn struct {
 	log     *slog.Logger
 	clock   Clock
 	started time.Time
-	wake    chan struct{} // the applier has a new want
+	wake    chan struct{} // the applier has work
+	pageHC  *http.Client
 
-	mu       sync.Mutex
-	want     *proto.State  // the latest accepted state, until applied
-	changed  chan struct{} // closed when want changes
-	applied  *proto.State  // the state on screen (or committed)
-	floor    int64         // the lowest version this connection accepts
-	prepared map[string]proto.State
+	mu sync.Mutex
+	// want is the next state for the applier, tried from level wantFrom
+	// of its chain. changed is closed when want changes.
+	want      *proto.State
+	wantFrom  int
+	wantPrior string // why the levels above wantFrom failed
+	changed   chan struct{}
+	// intended is the controller's state in effect; shown is what is on
+	// screen, intended or a level below it (level), and failed says why
+	// it is not intended.
+	intended *proto.State
+	shown    *proto.State
+	level    int
+	failed   string
+	// retry is the pending retry of a failed state; retryWait doubles
+	// with each failure of the same state.
+	retry     *time.Timer
+	retryWait time.Duration
+
+	floor    int64 // the lowest version this connection accepts
+	prepared map[string]*prepared
 	ws       *websocket.Conn // the live connection, nil between connections
 	item     string          // asset on screen, from slide events
 	errs     []string
+}
+
+// prepared is a prepare: the controller's state and, once resolved, what
+// will be shown for it.
+type prepared struct {
+	st     proto.State
+	shown  *proto.State
+	level  int
+	failed string
 }
 
 // NewConn returns a connection; Run starts it.
@@ -136,15 +159,20 @@ func NewConn(cfg ConnConfig) (*Conn, error) {
 		return nil, err
 	}
 	cfg.defaults()
+	hc := cfg.PageClient
+	if hc == nil {
+		hc = newPageClient()
+	}
 	return &Conn{
-		cfg: cfg, log: cfg.Log, started: time.Now(),
+		cfg: cfg, log: cfg.Log, started: time.Now(), pageHC: hc,
 		wake: make(chan struct{}, 1), changed: make(chan struct{}),
-		prepared: make(map[string]proto.State),
+		prepared: make(map[string]*prepared), retryWait: cfg.RetryWait,
 	}, nil
 }
 
-// Resume shows the state saved by an earlier run, if there is one. Call it
-// before Run; it returns the state, or nil.
+// Resume takes up the state saved by an earlier run, as if the controller
+// had just sent it, so the display shows it (or what it falls back to)
+// without the controller. Call it before Run; it returns the state, or nil.
 func (c *Conn) Resume() *proto.State {
 	if c.cfg.StatePath == "" {
 		return nil
@@ -156,23 +184,24 @@ func (c *Conn) Resume() *proto.State {
 		}
 		return nil
 	}
-	c.mu.Lock()
-	c.applied = &st
-	c.mu.Unlock()
 	c.cfg.Cache.Touch(st.Assets())
-	c.cfg.Screen.SetState(st)
-	c.log.Info("resumed saved state", "mode", st.Mode, "version", st.Version)
+	c.mu.Lock()
+	c.intended = &st
+	c.mu.Unlock()
+	c.setWant(st)
+	c.log.Info("resuming saved state", "mode", st.Mode, "version", st.Version)
 	return &st
 }
 
-// Applied returns the state on screen, or nil.
+// Applied returns the controller's state in effect, or nil. What is on
+// screen may be a level below it, if it failed.
 func (c *Conn) Applied() *proto.State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.applied == nil {
+	if c.intended == nil {
 		return nil
 	}
-	st := *c.applied
+	st := *c.intended
 	return &st
 }
 
@@ -266,8 +295,8 @@ func (c *Conn) session(ctx context.Context) error {
 	c.floor = -1 << 63 // the first state is taken whatever its version
 	clear(c.prepared)
 	var applied int64
-	if c.applied != nil {
-		applied = c.applied.Version
+	if c.intended != nil {
+		applied = c.intended.Version
 	}
 	c.mu.Unlock()
 	defer func() {
@@ -324,31 +353,34 @@ func (c *Conn) handle(ctx context.Context, ws *websocket.Conn, wg *sync.WaitGrou
 		if !c.acceptable(m.State, "prepare") {
 			return
 		}
+		p := &prepared{st: m.State}
 		c.mu.Lock()
-		c.prepared[m.ID] = m.State
+		c.prepared[m.ID] = p
 		c.mu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.prepare(ctx, m.ID, m.State)
+			c.prepare(ctx, m.ID, p)
 		}()
 	case proto.Commit:
 		c.mu.Lock()
-		st, ok := c.prepared[m.ID]
+		p, ok := c.prepared[m.ID]
 		delete(c.prepared, m.ID)
-		stale := ok && st.Version < c.floor
+		stale := ok && p.st.Version < c.floor
+		resolved := ok && p.shown != nil
 		c.mu.Unlock()
 		switch {
 		case !ok:
 			c.log.Debug("commit for an unknown prepare", "id", m.ID)
 		case stale:
-			c.log.Info("commit is stale: a newer state arrived since its prepare", "id", m.ID, "version", st.Version)
-		case c.cfg.Screen.Commit(m.ID, m.AtMS):
-			c.log.Info("commit", "id", m.ID, "at_ms", m.AtMS, "mode", st.Mode, "version", st.Version)
-			c.committed(st)
+			c.log.Info("commit is stale: a newer state arrived since its prepare", "id", m.ID, "version", p.st.Version)
+		case resolved && c.cfg.Screen.Commit(m.ID, m.AtMS):
+			c.log.Info("commit", "id", m.ID, "at_ms", m.AtMS, "mode", p.shown.Mode, "layer", p.shown.Layer, "version", p.st.Version)
+			c.committed(p)
 		default:
-			// The shell reloaded since the prepare: show it plainly.
-			c.setWant(st)
+			// Not prepared (the shell reloaded, or the commit came before
+			// the ready, which the hub never sends): show it plainly.
+			c.setWant(p.st)
 		}
 	case proto.Pong:
 		if s, ok := NewSample(m.T, m.ServerMS, time.Now().UnixMilli()); ok {
@@ -373,229 +405,6 @@ func (c *Conn) acceptable(st proto.State, what string) bool {
 	}
 	c.floor = st.Version
 	return true
-}
-
-// prepare fetches a prepared state's assets and hands it to the shell,
-// which answers with a ready event (ShellEvent).
-func (c *Conn) prepare(ctx context.Context, id string, st proto.State) {
-	c.cfg.Cache.Prefetch(st.Assets())
-	pctx, cancel := context.WithTimeout(ctx, c.cfg.PrepareTimeout)
-	defer cancel()
-	if err := c.cfg.Cache.Fetch(pctx, shownAssets(st)); err != nil {
-		// No ready: the hub sends a plain state, applied once cached.
-		c.log.Info("prepare not ready in time", "id", id, "error", err)
-		return
-	}
-	if !c.cfg.Screen.Prepare(id, st) {
-		c.log.Info("prepare skipped: the shell has not loaded", "id", id)
-	}
-}
-
-// committed records a committed state as the one on screen.
-func (c *Conn) committed(st proto.State) {
-	c.mu.Lock()
-	c.applied = &st
-	if c.want != nil && c.want.Version <= st.Version {
-		c.want = nil
-		close(c.changed)
-		c.changed = make(chan struct{})
-	}
-	c.mu.Unlock()
-	c.saved(st)
-}
-
-// setWant makes st the state for the applier to show next.
-func (c *Conn) setWant(st proto.State) {
-	c.mu.Lock()
-	c.want = &st
-	close(c.changed)
-	c.changed = make(chan struct{})
-	c.mu.Unlock()
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
-}
-
-// applier shows wanted states once their assets are cached.
-func (c *Conn) applier(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-c.wake:
-		}
-		for ctx.Err() == nil {
-			c.mu.Lock()
-			st, changed := c.want, c.changed
-			c.mu.Unlock()
-			if st == nil {
-				break
-			}
-			c.applyOne(ctx, st, changed)
-		}
-	}
-}
-
-// applyOne fetches what st shows and then shows it, unless a newer want
-// arrives first. On a failed download it waits RetryWait and returns, to be
-// called again while st is still wanted.
-func (c *Conn) applyOne(ctx context.Context, st *proto.State, changed chan struct{}) {
-	c.cfg.Cache.Prefetch(st.Assets())
-	// wctx ends when a newer state is wanted.
-	wctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		select {
-		case <-changed:
-			cancel()
-		case <-wctx.Done():
-		}
-	}()
-	fctx := wctx
-	if st.Mode == proto.ModeBlank {
-		var cancelBlank context.CancelFunc
-		fctx, cancelBlank = context.WithTimeout(wctx, c.cfg.BlankWait)
-		defer cancelBlank()
-	}
-	err := c.cfg.Cache.Fetch(fctx, shownAssets(*st))
-	if wctx.Err() != nil {
-		return // superseded, or stopping
-	}
-	if err != nil {
-		if st.Mode != proto.ModeBlank {
-			c.log.Warn("state waiting for its assets", "version", st.Version, "error", err)
-			c.addError(err.Error())
-			select {
-			case <-wctx.Done():
-			case <-time.After(c.cfg.RetryWait):
-			}
-			return
-		}
-		c.log.Warn("blank shown without its image", "error", err)
-		c.addError(err.Error())
-	}
-	c.mu.Lock()
-	if c.want != st {
-		c.mu.Unlock()
-		return
-	}
-	c.want = nil
-	c.applied = st
-	c.mu.Unlock()
-	c.cfg.Screen.SetState(*st)
-	c.log.Info("applied", "mode", st.Mode, "layer", st.Layer, "version", st.Version)
-	c.saved(*st)
-}
-
-// saved persists the state on screen and tidies the cache around it.
-func (c *Conn) saved(st proto.State) {
-	assets := st.Assets()
-	c.cfg.Cache.Touch(assets)
-	c.cfg.Cache.GC(assets)
-	if c.cfg.StatePath == "" {
-		return
-	}
-	if err := writeFileAtomic(c.cfg.StatePath, st); err != nil {
-		c.log.Warn("cannot save state", "error", err)
-	}
-}
-
-// shownAssets are the assets a state needs before it can be shown: a
-// playlist's or a blank's image. The covered content and the fallback are
-// fetched too, but not waited for.
-func shownAssets(st proto.State) []proto.Asset {
-	switch {
-	case st.Mode == proto.ModePlaylist && st.Playlist != nil:
-		return st.Playlist.Assets
-	case st.Mode == proto.ModeBlank && st.BlankAsset != nil:
-		return []proto.Asset{*st.BlankAsset}
-	}
-	return nil
-}
-
-func writeFileAtomic(path string, st proto.State) error {
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".state-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	// Without this the rename may be lost in a power cut, and the player
-	// would resume the state before it. Best effort (see syncDir).
-	syncDir(filepath.Dir(path))
-	return nil
-}
-
-// ShellEvent takes the shell's events: ready answers a prepare, slide says
-// which item is on screen, error goes into the next status.
-func (c *Conn) ShellEvent(e Event) {
-	switch e.Type {
-	case "ready":
-		c.mu.Lock()
-		_, ok := c.prepared[e.ID]
-		ws := c.ws
-		c.mu.Unlock()
-		if ok && ws != nil {
-			c.send(context.Background(), ws, proto.Ready{ID: e.ID})
-		}
-	case "slide":
-		c.mu.Lock()
-		if a := c.applied; a != nil && a.Mode == proto.ModePlaylist && a.Playlist != nil &&
-			e.Idx >= 0 && e.Idx < len(a.Playlist.Items) {
-			c.item = a.Playlist.Items[e.Idx].AssetID
-		}
-		c.mu.Unlock()
-	case "error":
-		c.addError(e.Message)
-	}
-}
-
-func (c *Conn) addError(msg string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.errs) < maxErrors {
-		c.errs = append(c.errs, msg)
-	}
-}
-
-// status builds a report and starts the next error list.
-func (c *Conn) status() proto.Status {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	s := proto.Status{
-		UptimeS:      int64(time.Since(c.started) / time.Second),
-		CachePending: c.cfg.Cache.Pending(),
-		Errors:       c.errs,
-	}
-	if s.Errors == nil {
-		s.Errors = []string{}
-	}
-	c.errs = nil
-	if a := c.applied; a != nil {
-		s.Mode, s.Version = a.Mode, a.Version
-		if a.Mode == proto.ModePlaylist {
-			s.ItemID = c.item
-		}
-	}
-	return s
 }
 
 // syncClock runs one round of clock samples and gives the result to the
