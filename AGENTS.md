@@ -28,8 +28,8 @@ First dev run needs an admin:
 
 `master` is the golden branch. Do feature work on a feature branch cut from
 `master`, named for the work (`phase1-proto`, `display-tokens`), and merge it
-back when the phase's definition of done passes. Don't commit feature work
-directly to `master`, and don't push or merge without being asked.
+back when the phase's definition of done passes. Don't commit, push, or merge
+without being asked; feature work never goes directly to `master`.
 
 ## Workspace: framework developed in tandem
 
@@ -134,10 +134,12 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 - Don't guess webapp or glaze APIs: `go doc` and the source win over
   `DESIGN.md`. Record differences in `NOTES.md`.
 - Don't commit `go.work` or `go.work.sum`.
-- Don't push, tag, or merge unless asked.
+- Don't commit, push, tag, or merge unless asked.
 
 ## Definition of done (each phase)
 
 `gofmt -l .` prints nothing; `make vet`, `make test`, and `make player-nocgo`
 pass. Append a `## Phase log` entry to `NOTES.md` (built, verified,
-deviations). Commit on the phase's feature branch as `phaseN: <summary>`.
+deviations). **Do not commit** unless the owner asks. Leave the work on the
+phase's feature branch, uncommitted, and propose a message
+(`phaseN: <summary>`). This overrides DESIGN.md §0.1, which says to commit.
