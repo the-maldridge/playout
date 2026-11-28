@@ -42,11 +42,11 @@ commit.
 
 ## Workspace: framework developed in tandem
 
-The framework is developed alongside this application, and playout uses
-features that are on the framework's `master` but not yet released (notably
-the `webapp/blob` file upload and serving package). Work therefore happens in
-a **gitignored `go.work`** that resolves the framework from the owner's
-sibling checkouts:
+The framework is developed alongside this application. `go.mod` requires
+published releases (webapp v0.0.3, webapp-bulma v0.0.4, authware v0.1.7),
+but work happens in a **gitignored `go.work`** that resolves the framework
+from the owner's sibling checkouts, so a framework change can be used here
+before it is released:
 
 ```
 go 1.27.1
@@ -68,9 +68,10 @@ missing. Consequences:
   unexpectedly.
 - **Never commit `go.work` or `go.work.sum`.** They name directories that exist
   only on this machine. `.gitignore` covers both.
-- `GOWORK=off go build ./...` resolves the published releases instead. Once
-  playout uses an unreleased framework API, that build fails until the
-  framework is tagged. When it is, bump `go.mod` (`go get
+- `GOWORK=off go build ./...` resolves the published releases instead, and
+  passes today; keep it passing on `master`. Once playout uses an
+  unreleased framework API, that build fails until the framework is tagged.
+  When it is, bump `go.mod` (`go get
   github.com/the-maldridge/webapp@vX.Y.Z`) so a clone without the siblings
   builds again.
 - If a framework change is needed, it is made and committed in the framework's

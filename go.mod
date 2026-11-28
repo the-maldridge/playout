@@ -5,8 +5,8 @@ go 1.27.1
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/crgimenes/glaze v0.0.86
-	github.com/the-maldridge/webapp v0.0.2
-	github.com/the-maldridge/webapp-bulma v0.0.3
+	github.com/the-maldridge/webapp v0.0.3
+	github.com/the-maldridge/webapp-bulma v0.0.4
 	gorm.io/gorm v1.31.2
 )
 

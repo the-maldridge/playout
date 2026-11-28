@@ -19,25 +19,17 @@ is the design, `NOTES.md` the decisions and findings behind it.
 You need Go 1.27.1 or later and, for the controller, a C compiler (the
 controller links SQLite through CGo).
 
-The controller uses framework features that are not released yet, so a
-clone builds only with the framework checked out beside it:
+`go.mod` requires the published framework releases (webapp v0.0.3,
+webapp-bulma v0.0.4), so a plain clone builds:
 
 ```sh
-git clone https://github.com/the-maldridge/webapp
-git clone https://github.com/the-maldridge/webapp-bulma
-git clone https://github.com/the-maldridge/authware
 git clone https://github.com/the-maldridge/playout
 cd playout
-go work init . ../webapp ../webapp-bulma ../authware
 ```
 
-The webapp checkout must include `webapp/blob` (webapp commit `1a9466f` or
-later). **At the time of writing that commit is not on GitHub**, so these
-steps build only with the owner's checkout; a clone of GitHub's webapp
-fails with `no required module provides package
-github.com/the-maldridge/webapp/blob`. Once the framework is pushed and
-tagged, and `go.mod` points at the release, the last three clones and `go
-work init` are no longer needed.
+To work on the framework alongside playout, clone webapp, webapp-bulma,
+and authware beside it and run `go work init . ../webapp ../webapp-bulma
+../authware`; the workspace then builds against those checkouts.
 
 ```sh
 make build-controller   # bin/controller, for this machine

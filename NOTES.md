@@ -13,7 +13,8 @@ deviations from the design, and a log per phase.
 - **Environment prefix** is `PLAYOUT`, so the design's `DATA_DIR`, `FFMPEG`,
   `FFPROBE` are `PLAYOUT_DATA_DIR`, `PLAYOUT_FFMPEG`, `PLAYOUT_FFPROBE`.
 - **Framework versions.** `go.mod` requires the published releases (webapp
-  v0.0.2, webapp-bulma v0.0.3, authware v0.1.7), but development runs through a
+  v0.0.3, webapp-bulma v0.0.4, authware v0.1.7 since "Framework releases"
+  in the log; v0.0.2 and v0.0.3 before), but development runs through a
   gitignored `go.work` over the sibling checkouts in `~/Documents`, because the
   framework is developed in tandem (see AGENTS.md "Workspace"). Media upload
   should use the unreleased `webapp/blob` package (on webapp `master` after
@@ -208,9 +209,9 @@ deviations from the design, and a log per phase.
 - **A playlist edit pushes** to every scope playing it
   (`Service.PlaylistScopes`, then `ws.Live.PushScope`). Renaming does not,
   because the name is not part of the state.
-- **`GOWORK=off` no longer builds.** Phase 5 imports `webapp/blob`, which is
-  on webapp's `master` (`1a9466f`) but in no release yet. Bump `go.mod` when
-  webapp is tagged.
+- ~~**`GOWORK=off` no longer builds.**~~ Phase 5 imported `webapp/blob`
+  before it was released. Fixed by webapp v0.0.3 (see "Framework releases"
+  in the log).
 - **State has layers: fallback, content, intervention (Phase 6).** This
   replaces DESIGN's single state per scope (§5.2, §5.3), at the owner's
   direction.
@@ -454,10 +455,9 @@ deviations from the design, and a log per phase.
   - It is one blink at start, not at a transition. Under `cage` at boot
     it follows a black screen. A glaze background-colour option would
     fix it.
-- **`go.mod` is edited by hand**: `go mod tidy` fails while
-  `webapp/blob` is unreleased (`GOWORK=off` resolves webapp v0.0.2). glaze
-  and `coder/websocket`, both imported directly, are in the direct
-  `require` block.
+- ~~**`go.mod` is edited by hand**~~: `go mod tidy` failed while
+  `webapp/blob` was unreleased. Since webapp v0.0.3 `GOWORK=off go mod
+  tidy` works again.
 
 - **`Position` wraps times before the epoch** back through the cycle
   (§4 clamps them to the epoch, and its vector "500, before epoch" was
@@ -842,7 +842,7 @@ the module source (`core/webview_linux.go`, `core/throttle_linux.go`).
   (JSC), D-Bus machine-id warnings in a session without one, and "Failed
   to load cookie file" with `Ephemeral`.
 
-### 14. Gap: the framework playout needs is not published
+### 14. ~~Gap: the framework playout needs is not published~~ (fixed: webapp v0.0.3, webapp-bulma v0.0.4)
 
 Found in Phase 10 by following the README from fresh clones. GitHub's
 webapp `master` (`3b8ae1d`) has no `webapp/blob`; it is in the owner's
@@ -1726,3 +1726,26 @@ stop order with the database still open).
 
 Deviation: the Control summary is now one line ("Title: summary.") in the
 theme's notification, not a bold title over a summary.
+
+### Framework releases
+
+The framework was published: webapp v0.0.3 (everything through the
+findings commits above, plus a `themetest` flash check) and webapp-bulma
+v0.0.4 (the flash notification and site icon, pinned to webapp v0.0.3).
+`go.mod` now requires both; authware stays v0.1.7. Finding 14 is fixed: a
+plain clone builds without the sibling checkouts, and README no longer
+asks for them.
+
+No code changes were needed. Two v0.0.3 changes affect a deployment:
+
+- **The CSRF cookie is renamed** from `csrf_token` to the
+  prefix-derived name (`Service.CSRFName()`). Admin forms left open across
+  the upgrade fail CSRF once (403); reloading fixes them. playout's tests
+  already read `CSRFName()`, and players use bearer tokens, which skip CSRF.
+- **Disabling an account refuses its API tokens.** Display tokens belong
+  to `display-` identities with no account, so they are unaffected.
+
+Verified: `make all` (workspace, siblings at webapp `84735fc`,
+webapp-bulma `0fc004a`), and `GOWORK=off go vet ./...` and
+`GOWORK=off go test ./...` against the published releases. `GOWORK=off go
+mod tidy` works again; the hand-editing note in Deviations is struck.
