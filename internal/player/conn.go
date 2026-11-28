@@ -236,9 +236,7 @@ func (c *Conn) Run(ctx context.Context) error {
 			c.log.Error("the controller refused this display's token", "display", c.cfg.DisplayID, "error", err)
 			backoff = c.cfg.BackoffMax
 		}
-		// Jitter of ±20%, so displays restarted together do not reconnect
-		// in step.
-		wait := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
+		wait := jittered(backoff, rand.Float64())
 		c.log.Info("disconnected; reconnecting", "error", err, "wait", wait.Round(time.Millisecond))
 		select {
 		case <-ctx.Done():
@@ -460,4 +458,11 @@ func every(ctx context.Context, d time.Duration, fn func()) {
 			fn()
 		}
 	}
+}
+
+// jittered is a reconnect wait: backoff, ±20% by r in [0, 1), so displays
+// restarted together (a controller restart, a power cut) do not all
+// reconnect in step.
+func jittered(backoff time.Duration, r float64) time.Duration {
+	return time.Duration(float64(backoff) * (0.8 + 0.4*r))
 }

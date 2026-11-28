@@ -40,6 +40,9 @@ type Config struct {
 	// first one at connect: 0 means 30 s, negative never (not even the
 	// first).
 	ClockSyncInterval time.Duration
+	// Status, if set, edits each status before it is sent (to report
+	// pending downloads or errors in a test).
+	Status func(*proto.Status)
 
 	Log        io.Writer             // JSON lines; nil discards
 	OnMessage  func(m proto.Message) // every inbound message, in order
@@ -265,6 +268,9 @@ func (p *Player) status() proto.Status {
 	s := proto.Status{UptimeS: int64(time.Since(p.started) / time.Second), Errors: []string{}}
 	if st := p.State(); st != nil {
 		s.Mode, s.Version = st.Mode, st.Version
+	}
+	if p.cfg.Status != nil {
+		p.cfg.Status(&s)
 	}
 	return s
 }

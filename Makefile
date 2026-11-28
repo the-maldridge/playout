@@ -6,7 +6,12 @@ BIN := bin
 # The player must never link these; see AGENTS.md, "CGo boundary".
 PLAYER_FORBIDDEN := the-maldridge/webapp|gorm\.io|sqlite
 
-.PHONY: all fmt vet build test player-nocgo run-controller clean
+# The player is CGo-free, so it cross-compiles; the controller links SQLite
+# through CGo and is built for the host (cross-compiling it needs a C
+# toolchain for the target).
+PLAYER_PLATFORMS := linux/amd64 linux/arm64
+
+.PHONY: all fmt vet build build-controller build-player-all test player-nocgo run-controller clean
 
 all: fmt vet build test player-nocgo
 
@@ -20,6 +25,17 @@ build:
 	CGO_ENABLED=1 $(GO) build -ldflags '$(LDFLAGS)' -o $(BIN)/controller ./cmd/controller
 	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o $(BIN)/player ./cmd/player
 	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o $(BIN)/fakeplayer ./cmd/fakeplayer
+
+build-controller:
+	CGO_ENABLED=1 $(GO) build -ldflags '$(LDFLAGS)' -o $(BIN)/controller ./cmd/controller
+
+# bin/player-<os>-<arch> for each of PLAYER_PLATFORMS.
+build-player-all:
+	@set -e; for p in $(PLAYER_PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; \
+		echo "player $$os/$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/player-$$os-$$arch ./cmd/player; \
+	done
 
 test:
 	CGO_ENABLED=1 $(GO) test -count=1 ./...

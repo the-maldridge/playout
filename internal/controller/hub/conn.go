@@ -151,7 +151,7 @@ func (c *conn) readLoop() error {
 		case proto.Status:
 			c.mu.Lock()
 			st := m
-			c.status.Status = &st
+			c.status.Status, c.status.StatusAt = &st, c.h.now()
 			c.status.AppliedVersion = m.Version
 			if n := len(m.Errors); n > 0 {
 				c.status.LastError, c.status.LastErrorAt = m.Errors[n-1], c.h.now()

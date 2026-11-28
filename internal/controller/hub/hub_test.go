@@ -323,6 +323,13 @@ func TestPingPongStatusAndSeen(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	st := w.hub.Online()[0]
+	if !st.StatusAt.Equal(server) {
+		t.Errorf("status at %v, want the hub clock's %v", st.StatusAt, server)
+	}
+	if !st.Reporting(server.Add(hub.StatusStale-time.Second)) || st.Reporting(server.Add(hub.StatusStale)) {
+		t.Errorf("reporting is not cut off at %v after the last status", hub.StatusStale)
+	}
 	pl.cancel()
 	pl.ended(t)
 	waitOnline(t, w.hub, 0)
@@ -366,5 +373,19 @@ func TestDisconnectAndClose(t *testing.T) {
 	}
 	if on := w.hub.Online(); len(on) != 0 {
 		t.Errorf("online after Close: %+v", on)
+	}
+}
+
+// A display that connected but has never sent a status is reporting until
+// StatusStale after it connected.
+func TestReportingBeforeFirstStatus(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	s := hub.DisplayStatus{ConnectedAt: at}
+	if !s.Reporting(at.Add(hub.StatusStale/2)) || s.Reporting(at.Add(hub.StatusStale+time.Second)) {
+		t.Error("a new connection's grace period is wrong")
+	}
+	s.StatusAt = at.Add(time.Minute)
+	if !s.Reporting(at.Add(time.Minute + hub.StatusStale/2)) {
+		t.Error("a status does not renew reporting")
 	}
 }

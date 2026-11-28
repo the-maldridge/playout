@@ -43,10 +43,28 @@ type DisplayStatus struct {
 	PlayerVersion  string
 	AppliedVersion int64         // from hello, then from each status
 	Status         *proto.Status // the last status report, nil before one
+	StatusAt       time.Time     // when Status arrived
 	// LastError is the most recent error a status reported, and when. A
 	// status reports each error once, so it is kept here.
 	LastError   string
 	LastErrorAt time.Time
+}
+
+// StatusStale is how long a connected display may go without a status
+// report before it counts as offline (DESIGN Phase 10). Players report
+// every 5 s.
+const StatusStale = 20 * time.Second
+
+// Reporting reports whether the display has sent a status within
+// StatusStale of now, counting a display that has just connected as
+// reporting. A display can stay connected, answering keepalives, while
+// its player is stuck; this tells the two apart.
+func (s DisplayStatus) Reporting(now time.Time) bool {
+	last := s.StatusAt
+	if last.IsZero() {
+		last = s.ConnectedAt
+	}
+	return now.Sub(last) < StatusStale
 }
 
 // SwitchResult reports a prepare/commit switch.

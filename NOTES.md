@@ -290,6 +290,22 @@ deviations from the design, and a log per phase.
   last error (the last of `errors`, else `failed`) and its time in
   `DisplayStatus`, and the displays page shows online/offline, what is
   shown, why it is not what was sent, and the last error.
+- **Offline means not reporting (Phase 10).** A display is online on the
+  Displays page if it is connected and has sent a `status` within 20 s
+  (`hub.StatusStale`, `DisplayStatus.Reporting`; a new connection gets 20
+  s of grace). One that is connected but silent is shown as offline with
+  "the player may be stuck": its socket can still answer keepalives.
+  `DisplayStatus` gains `StatusAt`.
+- **Build targets (Phase 10).** `build-player-all` builds
+  `bin/player-linux-{amd64,arm64}` (`PLAYER_PLATFORMS`); the binaries
+  have no CGo but are dynamically linked, since glaze `dlopen`s WebKitGTK.
+  `build-controller` builds for the host only: cross-compiling it needs a
+  C toolchain for the target (SQLite).
+- **Deployment (Phase 10, README).** The controller runs behind a TLS
+  proxy (`PLAYOUT_PRODUCTION=true`, `AUTHWARE_SESSION_KEY`, Secure
+  cookies); the player under `cage` started by a systemd unit on tty1
+  (the cage project's recipe), as an unprivileged user, with its token in
+  an environment file rather than a flag.
 - **Broken stored states degrade on the controller as well.** An
   intervention that cannot be built (a row edited by hand) leaves the
   content showing, and broken content shows the fallback. Both are logged.
@@ -770,6 +786,17 @@ the module source (`core/webview_linux.go`, `core/throttle_linux.go`).
 - Noise on stderr, harmless: "Overriding existing handler for signal 10"
   (JSC), D-Bus machine-id warnings in a session without one, and "Failed
   to load cookie file" with `Ephemeral`.
+
+### 14. Gap: the framework playout needs is not published
+
+Found in Phase 10 by following the README from fresh clones. GitHub's
+webapp `master` (`3b8ae1d`) has no `webapp/blob`; it is in the owner's
+local checkout (`1a9466f`, two commits ahead), and webapp-bulma's checkout
+is five commits ahead of GitHub. A clone of the four repositories
+therefore fails to build the controller (`no required module provides
+package github.com/the-maldridge/webapp/blob`). Fix in the framework
+repositories (push, then tag, then bump `go.mod` here); the README says
+so meanwhile.
 
 ## Phase log
 
@@ -1485,3 +1512,78 @@ Not done:
 
 Deviations: the failure chain, page checks, full navigation, the shell's
 page timeout, status fields (see Deviations).
+
+### Phase 10: hardening, docs, packaging
+
+Built:
+- Dashboard: a display connected but silent for 20 s is offline ("the
+  player may be stuck"); pending downloads ("downloading N files"); the
+  last error (Phase 9). `hub.StatusStale`, `DisplayStatus.Reporting`,
+  `StatusAt`.
+- `jittered`, the reconnect wait, split out so it can be tested.
+- fakeplayer `Config.Status`, a hook to edit each status (tests).
+- `make build-controller`, `make build-player-all`.
+- `README.md`: building (with the workspace), controller packages and
+  every configuration key (playout's and the framework's), TLS proxying
+  with WebSockets, a systemd unit for the controller; display-host
+  packages (Debian and Void), adding a display, player flags, `cage`, a
+  systemd unit starting `cage` on tty1; operating notes.
+- NOTES framework finding 14 (the framework is not published).
+
+Verified:
+- Tests: `Reporting` (cut-off at 20 s, grace after connecting, renewed by
+  a status) and `StatusAt` from the hub clock; the Displays page shows
+  "downloading 3 files" from a fakeplayer; jitter bounds and spread
+  (10 waits, at least 5 distinct). `.part` cleanup and GC were already
+  covered (`TestCacheCleanPartsAndGC`); startup calls `CleanParts`.
+- Live: a fakeplayer that never sends status showed online at 5 s and
+  "offline … no status for over 20 s" at 23 s.
+- `make all`, `make build-player-all` (ELF x86-64 and aarch64), and
+  `go test -race ./...` pass.
+- README followed in a scratch directory, in order:
+  - **Gap:** cloning the framework from GitHub, as written, fails to
+    build (`webapp/blob` missing; finding 14). The README now says so.
+    The rest was followed with the local framework checkouts.
+  - Build, then the controller with the README's environment file
+    (`PLAYOUT_PRODUCTION=true`, a generated session key, bootstrap
+    admin): started, created the admin, redirected `/` to `/login`.
+    Without the session key it refuses to start, as written.
+  - **Not followed:** the TLS proxy (no Caddy or nginx here). Sign-in
+    over plain HTTP needs Secure cookies off, so the rest ran with
+    `PLAYOUT_COOKIE_SECURE=false`.
+  - Display added through the pages; the cross-built
+    `player-linux-amd64` run exactly as written (`cage -d --`, the three
+    environment variables, default cache), with a fresh `HOME` standing
+    in for the `signage` user: connected, cached under
+    `~/.cache/playout-player`, showed the playlist; the Displays page
+    showed it online.
+  - **Not followed:** the systemd units. This machine runs runit, and
+    `systemd-analyze` is not available, so the units are unchecked.
+    The player unit is the `cage` project's tty1 recipe. The Debian
+    package names are unchecked too; the Void ones are installed here.
+- Soak: one hour, one player (`player` binary, 640×360, in a nested
+  `Xephyr :5`; see Phase 9), a 10-item playlist (nine solid images of
+  8 s and the 3 s test video; a 75 s cycle).
+  - Visual: a frame classified every 0.5 s and checked against the
+    schedule from the state's epoch (skipping 800 ms after and 300 ms
+    before each boundary for the fade). 7199 frames, 48 cycles, **0 off
+    schedule, 0 black or white frames**. No warnings or errors in the
+    player log, no reconnects.
+  - Memory (RSS):
+    - `player` (Go and the GTK UI process): flat, 218–220 MiB.
+    - `WebKitNetworkProcess`: 56 → 60 MiB.
+    - `WebKitWebProcess` (the shell): rose about 15 MiB/min from 229 to
+      701 MiB at 32 min, dropped to 460 MiB at 34 min (WebKit reclaiming,
+      presumably its memory-pressure handling), then 452–500 MiB to the
+      end (482 MiB at 58 min).
+    - So no runaway growth within the hour, but the sawtooth and the slow
+      drift after the drop mean a slow leak is not ruled out. A 24-hour
+      soak on display hardware is the next check, especially on a small
+      ARM board, where 700 MiB before reclaiming may not fit.
+
+Not done:
+- TLS proxy and systemd units unverified (above).
+- A 24-hour soak, and the power-pull test on a real device (Phase 8).
+
+Deviations: offline means not reporting, the build targets, deployment
+(see Deviations); framework finding 14.

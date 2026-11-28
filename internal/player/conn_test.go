@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -725,5 +726,28 @@ func TestNewConnChecksConfig(t *testing.T) {
 		if _, err := NewConn(cfg); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestReconnectJitter(t *testing.T) {
+	for _, tc := range []struct {
+		r    float64
+		want time.Duration
+	}{{0, 800 * time.Millisecond}, {0.5, time.Second}, {0.999, 1199600 * time.Microsecond}} {
+		if got := jittered(time.Second, tc.r); got != tc.want {
+			t.Errorf("jittered(1s, %v) = %v, want %v", tc.r, got, tc.want)
+		}
+	}
+	// Ten displays reconnecting after the same failure spread out.
+	seen := map[time.Duration]bool{}
+	for range 10 {
+		w := jittered(15*time.Second, rand.Float64())
+		if w < 12*time.Second || w >= 18*time.Second {
+			t.Errorf("wait %v outside 15 s ±20%%", w)
+		}
+		seen[w.Round(10*time.Millisecond)] = true
+	}
+	if len(seen) < 5 {
+		t.Errorf("10 waits gave only %d distinct values", len(seen))
 	}
 }

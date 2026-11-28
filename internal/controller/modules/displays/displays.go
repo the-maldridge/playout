@@ -139,8 +139,11 @@ type row struct {
 	Seen      string         // LastSeen, formatted; empty for never
 	TokenUsed string         // the token's last use, formatted
 
-	// From the live connection; Online false when not connected.
+	// From the live connection. Online is connected and reporting
+	// (hub.StatusStale); Silent is connected but not reporting.
 	Online      bool
+	Silent      bool
+	Downloading int    // assets the player is still fetching
 	Showing     string // what the display shows: mode and layer
 	Failed      string // why it is not showing what it was sent
 	LastError   string
@@ -177,11 +180,12 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 	for _, s := range m.live.Online() {
 		online[s.ID] = s
 	}
+	now := time.Now()
 	rows := make([]row, 0, len(ds))
 	for _, d := range ds {
 		rw := row{Display: d, Seen: formatTime(d.LastSeen, "2006-01-02 15:04:05")}
 		if s, ok := online[d.ID]; ok {
-			rw.Online = true
+			rw.Online, rw.Silent = s.Reporting(now), !s.Reporting(now)
 			rw.Seen = formatTime(&s.LastSeen, "2006-01-02 15:04:05")
 			if st := s.Status; st != nil {
 				rw.Showing = st.Mode
@@ -189,6 +193,7 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 					rw.Showing += " (" + st.Layer + ")"
 				}
 				rw.Failed = st.Failed
+				rw.Downloading = st.CachePending
 			}
 			rw.LastError = s.LastError
 			rw.LastErrorAt = formatTime(&s.LastErrorAt, "2006-01-02 15:04:05")

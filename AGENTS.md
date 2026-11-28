@@ -14,6 +14,8 @@ gofmt -l .                              # must print nothing
 make vet                                # go vet ./... (CGO_ENABLED=1)
 make test                               # CGO_ENABLED=1 go test -count=1 ./...
 make player-nocgo                       # CGO-free player build + forbidden-deps check
+make build-player-all                   # bin/player-linux-{amd64,arm64}
+make build-controller                   # bin/controller for this host
 make all                                # fmt, vet, build, test, player-nocgo
 make run-controller                     # dev run: PLAYOUT_DEBUG=true, data in ./data
 ```

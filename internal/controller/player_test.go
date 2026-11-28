@@ -16,6 +16,7 @@ import (
 	"github.com/the-maldridge/webapp/webapptest"
 
 	"github.com/the-maldridge/playout/internal/controller/service"
+	"github.com/the-maldridge/playout/internal/fakeplayer"
 	"github.com/the-maldridge/playout/internal/player"
 	"github.com/the-maldridge/playout/internal/proto"
 )
@@ -231,6 +232,25 @@ func TestPlayerFailureOnDashboard(t *testing.T) {
 
 	body := webapptest.Body(t, la.Get("/displays/"))
 	for _, want := range []string{"online", "blank (fallback)", "not showing what it was sent", "intervention page https://news.example/", "no route to host"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("displays page lacks %q", want)
+		}
+	}
+}
+
+// The displays page shows a player's pending downloads.
+func TestDashboardShowsDownloads(t *testing.T) {
+	la := newLiveApp(t)
+	signInAdmin(t, la.App)
+	la.start(t, "lobby-1", createDisplay(t, la.App, "lobby-1"), func(c *fakeplayer.Config) {
+		c.Status = func(s *proto.Status) { s.CachePending = 3 }
+	})
+	eventually(t, "a status", func() bool {
+		on := la.live.Hub().Online()
+		return len(on) == 1 && on[0].Status != nil
+	})
+	body := webapptest.Body(t, la.Get("/displays/"))
+	for _, want := range []string{"online", "downloading 3 files"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("displays page lacks %q", want)
 		}
