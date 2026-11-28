@@ -25,6 +25,18 @@ deviations from the design, and a log per phase.
 - **Branching.** `master` is the golden branch. Phase 0 was committed directly
   to `master`, before this convention was written down. Later phases use
   feature branches.
+- **Clock sync direction is reversed** (allowed by DESIGN §6.2). The
+  **player** sends `ping{t: player_ms}` and the **controller** answers
+  `pong{t, server_ms}`. The player computes `rtt = now - t` and
+  `offset = server_ms - (t + rtt/2)`. With the design's direction (controller
+  pings, player answers with `server_ms`) the player cannot measure a round
+  trip. The hub's "ping every 10 s" becomes a WebSocket ping control frame,
+  for keepalive only.
+- **Envelope shape for state-bearing messages.** `state` and `prepare` carry
+  the State nested under a `state` key
+  (`{"type":"prepare","id":"s1","state":{...}}`) rather than flattened into the
+  envelope, so a State field can never collide with an envelope field such as
+  `id` or `type`.
 - **`GET /` is public in Phase 0** so the acceptance test can render it without
   credentials. Phase 3 puts it behind the admin guard.
 
@@ -230,3 +242,39 @@ Verified:
   - `playout.db` is created under the data dir.
   - SIGTERM logs `webapp: shutting down` and releases the port.
 - Not opened in a GUI browser; rendering was checked over HTTP.
+
+### Phase 1: protocol package
+
+Built `internal/proto` (stdlib only):
+- The §4 types with snake_case JSON tags. `playlist`, `page`, and
+  `blank_asset` are omitted when nil.
+- Mode, kind, and fit constants; `DefaultFadeMS` (600) and `MinItemDurMS`
+  (1000).
+- Message structs for all eight types with a `Message` interface. `Encode`
+  writes a flat `{"type":...,<fields>}` envelope. `Decode` rejects a missing,
+  null, or unknown type (`ErrUnknownType`), ignores unknown fields for forward
+  compatibility, and returns value types for type switches.
+- `Position`.
+- Helpers for later phases: `State.Validate` (mode/part consistency, http(s)
+  URLs with a host, image-only blank asset), `Playlist.Validate` (non-empty,
+  item duration >= 1000, known fit, manifest complete with no duplicates),
+  `ValidatePageURL`, `SameContent` (deep-equal ignoring Version, with fade 0
+  equal to the default), `State.Assets()`, and `Asset.FileName()`.
+
+Verified:
+- Every §4 vector passes.
+- Empty, nil, all-zero, and negative-duration playlists return (0, 0) without
+  dividing by zero. Zero-duration items are skipped.
+- Far-future and negative-epoch cases pass.
+- JSON round trip passes for every message type. A test fails if a type is
+  added without a case.
+- Wire field names are asserted.
+- Decode rejection cases pass: unknown, empty, missing, and null type,
+  non-object input, wrong field type.
+- Coverage is 96%.
+- `make player-nocgo` now also fails if `internal/proto` imports anything
+  outside the standard library. The query was checked against a package
+  that does import non-stdlib code, and it reports those imports.
+
+Deviations: clock-sync direction and nested `state` key (see Deviations
+above).

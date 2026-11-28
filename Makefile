@@ -29,6 +29,8 @@ player-nocgo:
 	CGO_ENABLED=0 $(GO) build -o /dev/null ./cmd/fakeplayer
 	@if CGO_ENABLED=0 $(GO) list -deps ./cmd/player ./cmd/fakeplayer | grep -E '$(PLAYER_FORBIDDEN)'; then \
 		echo "player-nocgo: the player links a forbidden package (above)"; exit 1; fi
+	@nonstd=$$(CGO_ENABLED=0 $(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./internal/proto | grep -vx 'github.com/the-maldridge/playout/internal/proto'); \
+		if [ -n "$$nonstd" ]; then echo "player-nocgo: internal/proto imports non-stdlib packages:"; echo "$$nonstd"; exit 1; fi
 
 # Development run: debug mode (plain-HTTP cookies, verbose errors) and data
 # under ./data. Set PLAYOUT_BOOTSTRAP_IDENTITY/PASSWORD on first run.
