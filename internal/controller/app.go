@@ -9,9 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/the-maldridge/playout/internal/controller/hub"
@@ -65,10 +63,9 @@ func WebOptions(cfg Config) []webapp.Option {
 		webapp.WithTemplates(TemplateNamespace, Templates()),
 		webapp.WithComponent(models.All()...),
 		webapp.WithDBOptions(db.WithMigrations(models.Migrations()...)),
-		// The framework's body limit is global. It is raised to the upload
-		// limit here, and limitBodies (installed by Routes) puts every route
-		// except the upload back at the framework default.
-		webapp.WithMaxBodyBytes(uploadBodyLimit(cfg.UploadLimit())),
+		// Every form keeps the framework's 1 MiB default; the upload route
+		// alone takes an upload.
+		webapp.WithRouteBodyLimit(http.MethodPost, mediamod.UploadPath, uploadBodyLimit(cfg.UploadLimit())),
 		webapp.WithModule(
 			siteModuleInfo(),
 			state.Module(),
@@ -155,16 +152,10 @@ func bootstrap(ctx context.Context, svc *auth.Service, cfg Config) error {
 }
 
 // Routes registers the application-level routes, the home page, sign in
-// and out, and the site icon, and installs the per-route body limits.
-// Feature routes belong to modules.
+// and out, and the site icon. Feature routes belong to modules.
 //
 // Call it once, after authentication is installed.
 func Routes(a *webapp.App) {
-	if v, ok := a.Module(mediamod.Name); ok {
-		a.Handler = limitBodies(a.Handler, mediamod.UploadPath, uploadBodyLimit(v.(*mediamod.Library).MaxUploadBytes()))
-	} else {
-		a.Handler = limitBodies(a.Handler, "", 0)
-	}
 	shareFavicon(a)
 	a.Route("/", func(r webapp.Router) {
 		r.Get("/", r.Public(home(a)))
@@ -243,19 +234,8 @@ type statusRow struct {
 	Online        bool
 	Mode          string
 	Version       int64
-	LastSeen      string // formatted; empty for never
+	LastSeen      *time.Time // nil for never
 	PlayerVersion string
-}
-
-// TimeLayout is how admin pages show timestamps. Times are formatted in Go
-// because pongo2's date filter rejects *time.Time.
-const TimeLayout = "2006-01-02 15:04:05"
-
-func formatTime(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	return t.Local().Format(TimeLayout)
 }
 
 // dashboard joins the display table with the hub's live status.
@@ -278,13 +258,13 @@ func dashboard(ctx context.Context, a *webapp.App) ([]statusRow, int, error) {
 	rows := make([]statusRow, 0, len(ds))
 	online := 0
 	for _, d := range ds {
-		row := statusRow{ID: d.ID, Name: d.Name, Enabled: d.Enabled, LastSeen: formatTime(d.LastSeen)}
+		row := statusRow{ID: d.ID, Name: d.Name, Enabled: d.Enabled, LastSeen: d.LastSeen}
 		if s, ok := live[d.ID]; ok {
 			online++
 			row.Online = true
 			row.Version = s.AppliedVersion
 			row.PlayerVersion = s.PlayerVersion
-			row.LastSeen = formatTime(&s.LastSeen)
+			row.LastSeen = &s.LastSeen
 			if s.Status != nil {
 				row.Mode = s.Status.Mode
 			}
@@ -297,75 +277,3 @@ func dashboard(ctx context.Context, a *webapp.App) ([]statusRow, int, error) {
 // uploadBodyLimit is the request limit for an upload of maxFile bytes: the
 // file plus room for the multipart framing and the CSRF field.
 func uploadBodyLimit(maxFile int64) int64 { return maxFile + 1<<20 }
-
-// limitBodies bounds request bodies per route. The framework's own limit is
-// global and has been raised to the upload limit, so without this every
-// form would accept an upload-sized body. That matters before
-// authentication: the CSRF check parses the body of any POST that carries a
-// CSRF cookie, and a URL-encoded body is read into memory whole.
-//
-// Only POSTs to uploadPath get uploadLimit; every other state-changing
-// request gets the framework's default.
-func limitBodies(next http.Handler, uploadPath string, uploadLimit int64) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPost, http.MethodPut, http.MethodPatch:
-			limit := webapp.DefaultMaxBodyBytes
-			if uploadPath != "" && r.Method == http.MethodPost && r.URL.Path == uploadPath {
-				limit = uploadLimit
-			}
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// Run serves a until SIGINT or SIGTERM, then shuts down in order:
-//
-//  1. stop accepting requests and let those in flight finish;
-//  2. close the display sockets and stop the ingest worker, both of which
-//     write to the database (last seen, asset status);
-//  3. close the database.
-//
-// webapp's own Run closes the database right after step 1, but hijacked
-// WebSockets are not part of the HTTP server's shutdown, so their last
-// writes would fail (NOTES, finding 12).
-func Run(a *webapp.App) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- a.Serve(a.Config.Addr) }()
-
-	var serveErr error
-	select {
-	case serveErr = <-errCh:
-		// A listen failure, or the server died: nothing to wait for.
-	case <-ctx.Done():
-		slog.Info("controller: shutting down", "timeout", a.Config.Timeouts.ShutdownTimeout)
-		sctx, cancel := context.WithTimeout(context.Background(), a.Config.Timeouts.ShutdownTimeout)
-		defer cancel()
-		if err := a.Shutdown(sctx); err != nil {
-			if !errors.Is(err, context.DeadlineExceeded) {
-				serveErr = err
-			}
-			slog.Error("controller: shutdown did not finish cleanly", "error", err)
-		}
-	}
-	stopBackground(a)
-	if err := a.Close(); err != nil && serveErr == nil {
-		return err
-	}
-	return serveErr
-}
-
-// stopBackground closes the display sockets and stops the ingest worker.
-// Each waits for its goroutines, so nothing writes to the database after.
-func stopBackground(a *webapp.App) {
-	if v, ok := a.Module(ws.Name); ok {
-		v.(*ws.Live).Close()
-	}
-	if v, ok := a.Module(mediamod.Name); ok {
-		v.(*mediamod.Library).Close()
-	}
-}

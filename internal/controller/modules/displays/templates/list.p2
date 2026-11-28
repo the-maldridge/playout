@@ -43,7 +43,7 @@
       <td>
         {% if d.Token %}
         <code>{{ d.Token.Prefix }}…</code>
-        {% if d.TokenUsed %}<br><span class="is-size-7 has-text-grey">used {{ d.TokenUsed }}</span>{% endif %}
+        {% if d.TokenUsed|datetime %}<br><span class="is-size-7 has-text-grey">used {{ d.TokenUsed|datetime }}</span>{% endif %}
         {% else %}<span class="has-text-danger">none</span>{% endif %}
       </td>
       <td>
@@ -52,12 +52,12 @@
         {% if d.Showing %}<span class="is-size-7">{{ d.Showing }}</span>{% endif %}
         {% if d.Downloading %}<br><span class="is-size-7">downloading {{ d.Downloading }} file{{ d.Downloading|pluralize }}</span>{% endif %}
         {% if d.Failed %}<br><span class="is-size-7 has-text-danger">not showing what it was sent: {{ d.Failed }}</span>{% endif %}
-        {% if d.LastError and d.LastError != d.Failed %}<br><span class="is-size-7 has-text-grey">last error {{ d.LastErrorAt }}: {{ d.LastError }}</span>{% endif %}
+        {% if d.LastError and d.LastError != d.Failed %}<br><span class="is-size-7 has-text-grey">last error {{ d.LastErrorAt|datetime:"2006-01-02 15:04:05" }}: {{ d.LastError }}</span>{% endif %}
         {% elif d.Silent %}<span class="tag is-danger is-light">offline</span>
         <br><span class="is-size-7 has-text-danger">connected, but no status for over 20 s: the player may be stuck</span>
         {% else %}<span class="tag is-light">offline</span>{% endif %}
       </td>
-      <td>{% if d.Seen %}{{ d.Seen }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
+      <td>{% if d.Seen|datetime %}{{ d.Seen|datetime:"2006-01-02 15:04:05" }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
       <td class="has-text-right"><a class="button is-small" href="/displays/{{ d.ID }}/edit">Edit</a></td>
     </tr>
     {% endfor %}

@@ -75,8 +75,8 @@ Everything is set in the environment.
 | `PLAYOUT_BOOTSTRAP_IDENTITY`, `PLAYOUT_BOOTSTRAP_PASSWORD` | unset | Create this administrator at startup if it does not exist. Set both for the first start, then remove them. |
 | `PLAYOUT_TRUSTED_PROXY_CIDRS`, `PLAYOUT_CLIENT_IP_HEADER`, `PLAYOUT_TRUSTED_PROXY_COUNT` | unset | Which proxies to believe about client addresses (for logs). See `go doc github.com/the-maldridge/webapp Config`. |
 
-`TMPDIR` defaults to `$PLAYOUT_DATA_DIR/tmp/spool`, so a large upload is
-spooled to the data disk rather than a small `/tmp`.
+Uploads are streamed into `$PLAYOUT_DATA_DIR/media`, never spooled to
+`/tmp`.
 
 ### TLS
 

@@ -112,9 +112,10 @@ func (c Config) DBPath() string { return filepath.Join(c.DataDir, "playout.db") 
 // uploads/, finished assets as assets/<sha256>.<ext>.
 func (c Config) MediaDir() string { return filepath.Join(c.DataDir, "media") }
 
-// WorkDir is scratch space for transcoding and, through TMPDIR, for
-// multipart uploads (see cmd/controller). It is on the data disk rather
-// than /tmp, which is often a small tmpfs.
+// WorkDir is scratch space for transcoding. It is on the data disk rather
+// than /tmp, which is often a small tmpfs. Uploads are not spooled at all:
+// the CSRF check reads only the token at the front of the form, and the
+// upload handler streams the file into the media store.
 func (c Config) WorkDir() string { return filepath.Join(c.DataDir, "tmp") }
 
 // UploadLimit is MaxUploadBytes with its default applied.

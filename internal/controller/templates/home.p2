@@ -38,7 +38,7 @@
       <td><a href="/displays/{{ d.ID }}/edit"><code>{{ d.ID }}</code></a> {{ d.Name }}</td>
       <td>{% if d.Mode %}{{ d.Mode }}{% else %}<span class="has-text-grey">–</span>{% endif %}</td>
       <td>{% if d.Online %}{{ d.Version }}{% else %}<span class="has-text-grey">–</span>{% endif %}</td>
-      <td>{% if d.LastSeen %}{{ d.LastSeen }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
+      <td>{% if d.LastSeen|datetime %}{{ d.LastSeen|datetime:"2006-01-02 15:04:05" }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
       <td>{% if d.PlayerVersion %}<span class="is-size-7">{{ d.PlayerVersion }}</span>{% endif %}</td>
     </tr>
     {% endfor %}

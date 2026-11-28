@@ -159,11 +159,13 @@ deviations from the design, and a log per phase.
 - **Last-seen persistence is throttled.** The hub calls `TouchDisplay` on
   connect, on disconnect, and at most once a minute while connected. The
   dashboard shows the hub's in-memory time for online displays.
-- **Timestamps are formatted in Go.** pongo2's `date` filter rejects
-  `*time.Time` ("filter input argument must be of type 'time.Time'"), which
-  every optional timestamp is. Phase 3's display list passed `LastSeen`
-  straight to it; that only went unnoticed because nothing set `LastSeen`
-  before Phase 4.
+- **Timestamps go through webapp's `datetime` filter**, not pongo2's
+  `date`. `date` rejects `*time.Time` ("filter input argument must be of
+  type 'time.Time'"), which every optional timestamp is. Phase 3's display
+  list passed `LastSeen` straight to it; that only went unnoticed because
+  nothing set `LastSeen` before Phase 4. Until the framework grew
+  `datetime` (nil and zero render empty), pages were handed strings
+  formatted in Go.
 - **Media storage layout (Phase 5).** One `webapp/blob` file store at
   `DATA_DIR/media`. DESIGN has `DATA_DIR/assets/<sha256>.<ext>`.
   - Finished assets are `assets/<sha256>.<ext>`.
@@ -186,21 +188,20 @@ deviations from the design, and a log per phase.
     odd-sized source otherwise fails.
   - Without ffmpeg, an upload that is not a JPEG, PNG, or WebP ends failed
     with a message naming the detected type and `PLAYOUT_FFMPEG`.
-- **Per-route body limits.** The framework's `MaxBodyBytes` is global
-  (finding 11).
-  - `WebOptions` raises it to the upload limit (`PLAYOUT_MAX_UPLOAD_BYTES`,
-    default 1 GiB, plus 1 MiB of framing).
-  - `Routes` wraps `a.Handler` in `limitBodies`, which puts every POST, PUT,
-    and PATCH back at `webapp.DefaultMaxBodyBytes`, except `POST
-    /media/upload`.
-  - Without it, an anonymous client sending any CSRF cookie could make the
-    server read a gigabyte of URL-encoded form into memory, because the CSRF
-    check parses the body before authentication.
-- **TMPDIR is set by `cmd/controller`** to `DATA_DIR/tmp/spool` when the
-  environment leaves it unset. The CSRF check's `ParseMultipartForm` spools
-  upload files to `os.TempDir`, and `/tmp` is often tmpfs, which would hold
-  a video upload in RAM. `controller.New` does not do this, so tests keep
-  using their own temp directories.
+- **Per-route body limits.** Every POST, PUT, and PATCH has webapp's
+  1 MiB default except `POST /media/upload`, which `WebOptions` raises
+  with `webapp.WithRouteBodyLimit` to the upload limit
+  (`PLAYOUT_MAX_UPLOAD_BYTES`, default 1 GiB, plus 1 MiB of framing).
+  The limit has to hold before routing, because the CSRF check reads form
+  bodies before authentication (finding 11). Until the framework had the
+  option, playout raised the global limit and wrapped `a.Handler` to
+  lower it again.
+- **Uploads are not spooled.** webapp's CSRF check reads the token from
+  the front of a multipart form and replays it, and the upload handler
+  streams files into the media store. Until it did, the check's
+  `ParseMultipartForm` spooled every upload to `os.TempDir` (often tmpfs),
+  and `cmd/controller` set `TMPDIR` to `DATA_DIR/tmp/spool` to avoid it.
+  Upload forms must render `{{ csrfInput }}` before the file input.
 - **Playlist durations are entered in seconds** (decimals allowed) and
   stored in milliseconds. An empty duration when adding means the default:
   8 s for an image and the video's length for a video.
@@ -352,21 +353,19 @@ deviations from the design, and a log per phase.
 - **Switch lead time is 1 s** (`control.DefaultLead`, a module option).
   DESIGN leaves it open. The players have already answered `ready`, so the
   lead only has to cover delivering the commit.
-- **The result summary travels in the redirect's query string.** webapp has
-  no flash messages.
-  - The query carries the action, the layer, the target key, and four
-    counts.
-  - The page shows a summary only for a known action and a target that
-    exists, using its own labels and the parsed numbers. A crafted link can
-    therefore show nothing but counts.
-- **The controller has its own `Run`.** webapp's `Run` closes the database
-  straight after the HTTP server shuts down (finding 12).
-  - `controller.Run` shuts the server down, then closes the display sockets
-    (`ws.Live.Close`) and stops the ingest worker (`media.Library.Close`),
-    then closes the database.
-  - Before this, stopping a controller with players connected logged `sql:
-    database is closed`, because the disconnect's last-seen write ran after
-    the close. Found in the Phase 6 smoke test.
+- **The result summary is a flash message** (`App.Flash`), success or,
+  when a display fell back, warning; the theme shows it above the page. The
+  redirect's query keeps only the target and layer selected. Until webapp
+  had flashes, the summary's counts travelled in the query string and the
+  page rebuilt it from known actions and labels only.
+- **Shutdown order comes from `webapp.Stopper`.** `ws.Live` and
+  `media.Library` implement `Stop`, which `App.Close` (and so `App.Run`)
+  calls after the server stops and before the database closes, so the
+  display sockets' last-seen writes and the ingest worker finish first.
+  Without it, stopping a controller with players connected logged `sql:
+  database is closed` (found in the Phase 6 smoke test). Until the
+  framework had the hook, playout carried its own copy of `Run`
+  (finding 12).
 - **A control post waits for the switch**, up to the hub's 5 s ready
   timeout, before redirecting. That is well inside webapp's default 45 s
   write timeout. A deployment that lowers `PLAYOUT_WRITE_TIMEOUT` below
@@ -632,10 +631,9 @@ gives 400. Form params come from `webapp.FormString/FormInt/FormIntDefault/FormB
 
 Validation failure: return `&webapp.Rejected{Template, Values, Reasons}`. It
 re-renders the form with status 422 and the reasons. Success: `a.SeeOther(w, r, url)`
-gives a 303. **There is no flash-message facility** (searched v0.0.2 for
-"flash"). The control page will report "applied to N, M fell back, K offline"
-by redirecting with numeric query parameters (`?applied=2&fallback=1&offline=0`)
-and rendering them. It never echoes free text from the URL.
+gives a 303. ~~There is no flash-message facility.~~ Now there is:
+`a.Flash(w, auth.FlashSuccess, msg)` before the redirect, shown once by the
+next render (sealed cookie; the Bulma theme renders a `notification`).
 
 ### 5. Guards, admin-only, first admin
 
@@ -747,8 +745,10 @@ needed to mint a CSRF token bound to the new identity
 handler-level tests. **It cannot satisfy a guard** (deliberately). Bearer
 requests are tested with `a.Do(req)` and a real `NewToken` plaintext.
 In-process `webapptest` cannot hijack connections, so WebSocket tests
-(Phase 4) need a real listener. They use `a.ServeListener(ln)`, which
-applies the configured timeouts.
+(Phase 4) need a real listener: `a.Serve()` starts one on loopback (with
+the configured timeouts, shut down by `t.Cleanup`) and `a.LiveClient()`
+shares the in-process client's cookies. Before those existed, the tests
+called `a.ServeListener(ln)` themselves.
 
 **`a.SignIn(id, groups...)` puts the groups in the session only.** Nothing
 is granted in the database, so a bearer token issued to that identity
@@ -756,15 +756,21 @@ holds no permissions. A test that needs a privileged token must
 `a.Auth.Grant` first. (Phase 4 caught a test that looked like it
 exercised `DisplayID` but was really refused by the guard.)
 
-### 10. Gap: `APIToken.LastUsedAt` is never written
+### 10. ~~Gap: `APIToken.LastUsedAt` is never written~~ (fixed in webapp)
 
-`auth.APIToken.LastUsedAt` is documented as "updated at most once per minute
-per token", but nothing in webapp or authware writes it (checked at
-webapp `1a9466f`). So the display list's "used …" line never appears. That
-is harmless, and the template already copes with nil. The fix belongs in the
-framework; it has not been made here.
+`auth.APIToken.LastUsedAt` was documented as "updated at most once per
+minute per token", but nothing wrote it (checked at webapp `1a9466f`), so
+the display list's "used …" line never appeared. webapp's token mechanism
+now writes it, at most once per minute. In the same change, a disabled
+account's tokens stop authenticating (they used to keep working); an
+identity with tokens and no account, like `display-*`, is unaffected.
 
-### 11. Gap: the request body limit is global
+### 11. ~~Gap: the request body limit is global~~ (fixed in webapp)
+
+Fixed by `webapp.WithRouteBodyLimit(method, path, n)`, applied before
+routing so the CSRF check honours it, and by the CSRF check reading a
+multipart token without `ParseMultipartForm`. The original finding:
+
 
 `WithMaxBodyBytes` sets one limit for every route, and there is no per-route
 option. An application with one upload route has to choose between:
@@ -778,7 +784,11 @@ playout raises the global limit and wraps `a.Handler` to lower it again
 limit, would remove the wrapper. Relatedly, the CSRF check's multipart
 parse spools to `os.TempDir`, not to a directory the blob service chooses.
 
-### 12. Gap: no hook between server shutdown and database close
+### 12. ~~Gap: no hook between server shutdown and database close~~ (fixed in webapp)
+
+Fixed by `webapp.Stopper`: `Close` stops modules that implement it in
+reverse load order, before closing the database. The original finding:
+
 
 `App.Run` calls `Shutdown`, then `Close`. `Shutdown` does not wait for
 hijacked connections, and it knows nothing of a module's background
@@ -1685,3 +1695,34 @@ published framework (`GOWORK=off`). The draft was checked at 16, 32, and 64
 px on light and dark backgrounds. The owner chose the castellated variant
 over plain bars. At 16 px its bottom row is busy, and the light grey first
 bar is faint on a light tab bar.
+
+### Framework findings addressed
+
+The outstanding webapp findings were fixed in the framework (webapp
+`85e9a49`..`539dbd8`, one commit per finding; webapp-bulma `72e0f4a` for
+the flash notification) and playout adopted the fixes:
+
+- **Body limits (11).** `webapp.WithRouteBodyLimit(POST, /media/upload, …)`
+  replaces the raised global limit and the `limitBodies` wrapper.
+- **No upload spooling (11).** webapp's CSRF check reads a multipart
+  token from the leading fields and replays the bytes; the `TMPDIR`
+  override in `cmd/controller` is gone.
+- **Shutdown (12).** `ws.Live` and `media.Library` implement
+  `webapp.Stopper`; `controller.Run` and the tests' `stopMedia` are gone,
+  and `cmd/controller` calls `a.Run()`.
+- **Flash messages.** The Control summary is a flash; `readResult` and the
+  query-string encoding are gone.
+- **`datetime` filter.** The display list and the dashboard pass
+  `*time.Time` to `|datetime`; both `formatTime` helpers are gone.
+- **`LastUsedAt` (10).** The display list's "used …" line now appears.
+- **webapptest (9).** `newLiveApp` uses `Serve`.
+
+Verified: `make all`; `TestPlayerFailureOnDashboard` now checks the
+token's last use and last seen on the displays page and the dashboard;
+the Control integration tests see the summary through the flash. webapp's
+own tests cover each framework change (the flash round trip and forged
+cookies, route limits, a 40 MiB upload with nothing written to `TMPDIR`,
+stop order with the database still open).
+
+Deviation: the Control summary is now one line ("Title: summary.") in the
+theme's notification, not a bold title over a summary.

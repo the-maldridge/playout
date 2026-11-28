@@ -136,8 +136,8 @@ type row struct {
 	models.Display
 	Groups    []models.Group // the groups the display is in, by name
 	Token     *auth.APIToken // the live player token, nil if none
-	Seen      string         // LastSeen, formatted; empty for never
-	TokenUsed string         // the token's last use, formatted
+	Seen      *time.Time     // when the display was last connected; nil for never
+	TokenUsed *time.Time     // the token's last use, to the minute; nil for never
 
 	// From the live connection. Online is connected and reporting
 	// (hub.StatusStale); Silent is connected but not reporting.
@@ -147,16 +147,7 @@ type row struct {
 	Showing     string // what the display shows: mode and layer
 	Failed      string // why it is not showing what it was sent
 	LastError   string
-	LastErrorAt string
-}
-
-// formatTime renders an optional timestamp for a page. It is done here
-// because pongo2's date filter rejects *time.Time.
-func formatTime(t *time.Time, layout string) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	return t.Local().Format(layout)
+	LastErrorAt time.Time
 }
 
 func (m *module) list(w http.ResponseWriter, r *http.Request) error {
@@ -183,10 +174,10 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 	now := time.Now()
 	rows := make([]row, 0, len(ds))
 	for _, d := range ds {
-		rw := row{Display: d, Seen: formatTime(d.LastSeen, "2006-01-02 15:04:05")}
+		rw := row{Display: d, Seen: d.LastSeen}
 		if s, ok := online[d.ID]; ok {
 			rw.Online, rw.Silent = s.Reporting(now), !s.Reporting(now)
-			rw.Seen = formatTime(&s.LastSeen, "2006-01-02 15:04:05")
+			rw.Seen = &s.LastSeen
 			if st := s.Status; st != nil {
 				rw.Showing = st.Mode
 				if st.Layer != "" {
@@ -196,7 +187,7 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 				rw.Downloading = st.CachePending
 			}
 			rw.LastError = s.LastError
-			rw.LastErrorAt = formatTime(&s.LastErrorAt, "2006-01-02 15:04:05")
+			rw.LastErrorAt = s.LastErrorAt
 		}
 		// groups is ordered by name, so the tags are too.
 		for _, g := range groups {
@@ -211,7 +202,7 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 		for i := range toks {
 			if !toks[i].Disabled {
 				rw.Token = &toks[i]
-				rw.TokenUsed = formatTime(toks[i].LastUsedAt, "2006-01-02 15:04")
+				rw.TokenUsed = toks[i].LastUsedAt
 			}
 		}
 		rows = append(rows, rw)

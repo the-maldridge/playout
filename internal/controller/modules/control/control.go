@@ -178,29 +178,27 @@ func (m *module) page(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if res, ok := readResult(q, c["targetLabels"].(map[string]string)); ok {
-		c["result"] = res
-	}
 	m.app.View(w, r, "@control/control.p2", c)
 	return nil
 }
 
-func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
+// targets lists the scopes an action can target, as choices with selected
+// marked, and the label of each scope key.
+func (m *module) targets(ctx context.Context, selected string) (labels map[string]string, all choice, gs, ds []choice, err error) {
 	groups, err := m.svc.ListGroups(ctx)
 	if err != nil {
-		return nil, err
+		return nil, choice{}, nil, nil, err
 	}
 	displays, err := m.svc.ListDisplays(ctx)
 	if err != nil {
-		return nil, err
+		return nil, choice{}, nil, nil, err
 	}
-	labels := map[string]string{service.ScopeAll: "All displays"}
-	all := choice{Value: service.ScopeAll, Label: labels[service.ScopeAll], Selected: f.Target == service.ScopeAll}
-	var gs, ds []choice
+	labels = map[string]string{service.ScopeAll: "All displays"}
+	all = choice{Value: service.ScopeAll, Label: labels[service.ScopeAll], Selected: selected == service.ScopeAll}
 	for _, g := range groups {
 		key := service.GroupScope(g.ID)
 		labels[key] = "Group " + g.Name
-		gs = append(gs, choice{Value: key, Label: fmt.Sprintf("%s (%d)", g.Name, g.Displays), Selected: f.Target == key})
+		gs = append(gs, choice{Value: key, Label: fmt.Sprintf("%s (%d)", g.Name, g.Displays), Selected: selected == key})
 	}
 	for _, d := range displays {
 		key := service.DisplayScope(d.ID)
@@ -212,7 +210,15 @@ func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
 			label += ", disabled"
 		}
 		labels[key] = "Display " + label
-		ds = append(ds, choice{Value: key, Label: label, Selected: f.Target == key})
+		ds = append(ds, choice{Value: key, Label: label, Selected: selected == key})
+	}
+	return labels, all, gs, ds, nil
+}
+
+func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
+	labels, all, gs, ds, err := m.targets(ctx, f.Target)
+	if err != nil {
+		return nil, err
 	}
 
 	pls, err := m.svc.ListPlaylists(ctx)
@@ -367,7 +373,26 @@ func (m *module) act(w http.ResponseWriter, r *http.Request) error {
 		}
 		return &webapp.Rejected{Template: "@control/control.p2", Values: c, Reasons: []string{err.Error()}}
 	}
-	m.app.SeeOther(w, r, Path+"?"+res.query().Encode())
+	// The summary travels as a flash; the query keeps the target and layer
+	// selected on the page the redirect lands on.
+	labels, _, _, _, err := m.targets(r.Context(), f.Target)
+	if err != nil {
+		return err
+	}
+	v := res.view(labels)
+	kind := auth.FlashSuccess
+	if v.Warn {
+		kind = auth.FlashWarning
+	}
+	if err := m.app.Flash(w, kind, v.Title+": "+v.Summary); err != nil {
+		return err
+	}
+	next := url.Values{}
+	if f.Action != ActionFallback {
+		next.Set("target", f.Target)
+		next.Set("layer", f.Layer)
+	}
+	m.app.SeeOther(w, r, Path+"?"+next.Encode())
 	return nil
 }
 
@@ -492,7 +517,7 @@ func (m *module) setFallback(ctx context.Context, f form) (result, error) {
 	return res, nil
 }
 
-// --- the result, through the redirect ---
+// --- the result, as a flash ---
 
 // result is the summary of the last action.
 type result struct {
@@ -504,24 +529,6 @@ type result struct {
 	Offline   int
 	Unchanged int
 	NoOp      bool
-}
-
-func (r result) query() url.Values {
-	q := url.Values{"done": {r.Action}}
-	if r.Action == ActionFallback {
-		q.Set("committed", strconv.Itoa(r.Committed))
-		return q
-	}
-	q.Set("layer", r.Layer)
-	q.Set("target", r.Target)
-	if r.NoOp {
-		q.Set("noop", "1")
-		return q
-	}
-	for k, n := range map[string]int{"committed": r.Committed, "fellback": r.FellBack, "offline": r.Offline, "unchanged": r.Unchanged} {
-		q.Set(k, strconv.Itoa(n))
-	}
-	return q
 }
 
 // resultView is the summary as the page shows it.
@@ -546,34 +553,27 @@ var titles = map[string]map[string]string{
 	},
 }
 
-// readResult rebuilds the summary from the redirect's query. Only known
-// actions, layers, and targets are shown, and counts are numbers, so a
-// crafted link cannot put arbitrary text on the page.
-func readResult(q url.Values, labels map[string]string) (resultView, bool) {
-	n := func(k string) int {
-		v, err := strconv.Atoi(q.Get(k))
-		if err != nil || v < 0 {
-			return 0
-		}
-		return v
-	}
-	if q.Get("done") == ActionFallback {
+// view words the summary, naming the target by its label.
+func (r result) view(labels map[string]string) resultView {
+	if r.Action == ActionFallback {
 		return resultView{
 			Title:   "Changed the fallback graphic",
-			Summary: fmt.Sprintf("sent to %d connected display(s); the rest get it when they connect.", n("committed")),
-		}, true
+			Summary: fmt.Sprintf("sent to %d connected display(s); the rest get it when they connect.", r.Committed),
+		}
 	}
-	layer := q.Get("layer")
-	format := titles[layer][q.Get("done")]
-	target, ok := labels[q.Get("target")]
-	if format == "" || !ok {
-		return resultView{}, false
+	target, ok := labels[r.Target]
+	if !ok {
+		target = r.Target
 	}
-	if q.Get("noop") != "" {
-		what := map[string]string{service.LayerContent: "content", service.LayerIntervention: "intervention"}[layer]
-		return resultView{Title: fmt.Sprintf("%s had no %s set", target, what), Summary: "Nothing changed."}, true
+	if r.NoOp {
+		what := map[string]string{service.LayerContent: "content", service.LayerIntervention: "intervention"}[r.Layer]
+		return resultView{Title: fmt.Sprintf("%s had no %s set", target, what), Summary: "Nothing changed."}
 	}
-	committed, fell, off, same := n("committed"), n("fellback"), n("offline"), n("unchanged")
+	format := titles[r.Layer][r.Action]
+	if format == "" {
+		format = "Changed %s"
+	}
+	committed, fell, off, same := r.Committed, r.FellBack, r.Offline, r.Unchanged
 	parts := []string{fmt.Sprintf("applied to %d", committed)}
 	if fell > 0 {
 		parts = append(parts, fmt.Sprintf("%d fell back (not ready in time; switched without sync)", fell))
@@ -587,5 +587,5 @@ func readResult(q url.Values, labels map[string]string) (resultView, bool) {
 	if committed+fell+off+same == 0 {
 		parts = []string{"no displays are in this target yet"}
 	}
-	return resultView{Title: fmt.Sprintf(format, target), Summary: strings.Join(parts, ", ") + ".", Warn: fell > 0}, true
+	return resultView{Title: fmt.Sprintf(format, target), Summary: strings.Join(parts, ", ") + ".", Warn: fell > 0}
 }

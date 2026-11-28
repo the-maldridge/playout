@@ -81,8 +81,9 @@ type Library struct {
 	log   *slog.Logger
 	max   int64 // upload request limit
 
-	stop    context.CancelFunc
-	stopped sync.WaitGroup
+	stop      context.CancelFunc
+	stopped   sync.WaitGroup
+	closeOnce sync.Once
 }
 
 var (
@@ -157,11 +158,32 @@ func New(app *webapp.App, svc *service.Service, opts Options) (*Library, error) 
 }
 
 // Close stops the worker (an interrupted job stays processing and is
-// re-queued on the next start) and closes the store.
+// re-queued on the next start) and closes the store. Only the first call
+// does anything.
 func (l *Library) Close() {
-	l.stop()
-	l.stopped.Wait()
-	l.store.Close()
+	l.closeOnce.Do(func() {
+		l.stop()
+		l.stopped.Wait()
+		l.store.Close()
+	})
+}
+
+var _ webapp.Stopper = (*Library)(nil)
+
+// Stop is Close for webapp.Stopper: the application stops the worker when
+// it closes, before the database the worker writes asset status to.
+func (l *Library) Stop(ctx context.Context) error { return stopWithin(ctx, l.Close) }
+
+// stopWithin runs stop, giving up waiting when ctx ends.
+func stopWithin(ctx context.Context, stop func()) error {
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Wait blocks until every queued upload has been processed. For tests.
@@ -301,10 +323,6 @@ func (l *Library) listContext(ctx context.Context, r *http.Request) (webapp.Cont
 }
 
 func (l *Library) maxUpload() int64 { return l.max }
-
-// MaxUploadBytes is the upload request limit, which the controller's body
-// limit for UploadPath must match.
-func (l *Library) MaxUploadBytes() int64 { return l.max }
 
 func (l *Library) list(w http.ResponseWriter, r *http.Request) error {
 	c, err := l.listContext(r.Context(), r)

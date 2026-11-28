@@ -9,8 +9,6 @@ import (
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
 	"github.com/the-maldridge/webapp/webapptest"
-
-	mediamod "github.com/the-maldridge/playout/internal/controller/modules/media"
 )
 
 func newTestApp(t *testing.T) *webapptest.App {
@@ -24,18 +22,10 @@ func newTestAppWith(t *testing.T, cfg Config, extra ...webapp.Option) *webapptes
 	t.Helper()
 	a := webapptest.NewApp(t, append(WebOptions(cfg), extra...)...)
 	a.InstallAuth()
+	// Closing the app (webapptest's cleanup) stops the ingest worker and
+	// the hub through webapp.Stopper, before the database closes.
 	Routes(a.App)
-	stopMedia(t, a)
 	return a
-}
-
-// stopMedia stops the ingest worker when the test ends, before the
-// database it writes to is closed.
-func stopMedia(t *testing.T, a *webapptest.App) {
-	t.Helper()
-	if v, ok := a.Module(mediamod.Name); ok {
-		t.Cleanup(v.(*mediamod.Library).Close)
-	}
 }
 
 // signInAdmin gives the test client an administrator session and a CSRF

@@ -55,7 +55,10 @@ type Live struct {
 	log *slog.Logger
 }
 
-var _ webapp.RouteContributor = (*Live)(nil)
+var (
+	_ webapp.RouteContributor = (*Live)(nil)
+	_ webapp.Stopper          = (*Live)(nil)
+)
 
 // New builds the hub, resolving state through svc and recording last-seen
 // times in the display table.
@@ -99,8 +102,22 @@ func (l *Live) Revoke(id string) bool {
 	return l.hub.Disconnect(id, proto.CloseRevoked, "display credentials revoked")
 }
 
-// Close disconnects every display.
+// Close disconnects every display and waits for their connections to end.
 func (l *Live) Close() { l.hub.Close() }
+
+// Stop is Close for webapp.Stopper. The server's shutdown does not wait for
+// hijacked sockets, which write the display's last-seen time as they end, so
+// the application closes them here, before the database.
+func (l *Live) Stop(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { l.hub.Close(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // Routes registers the endpoint, guarded on the display permission. The
 // handler additionally requires a display bearer token: the guard alone

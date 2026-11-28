@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -38,23 +37,11 @@ func newLiveApp(t *testing.T) *liveApp {
 	t.Helper()
 	a := newTestAppWith(t, Config{DataDir: t.TempDir()},
 		webapp.WithTimeouts(webapp.Timeouts{ReadHeaderTimeout: serverTimeout, ReadTimeout: serverTimeout, WriteTimeout: serverTimeout}))
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- a.ServeListener(ln) }()
+	base := a.Serve()
 	lv, _ := a.Module(ws.Name)
-	la := &liveApp{App: a, base: "http://" + ln.Addr().String(), live: lv.(*ws.Live), svc: stateService(t, a)}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		a.Shutdown(ctx)
-		<-served
-	})
-	// Runs before the shutdown above: hijacked sockets are not the
-	// server's to close.
+	la := &liveApp{App: a, base: base, live: lv.(*ws.Live), svc: stateService(t, a)}
+	// Runs before Serve's shutdown: hijacked sockets are not the server's
+	// to close. (Closing the app stops the hub again, harmlessly.)
 	t.Cleanup(la.live.Close)
 	return la
 }

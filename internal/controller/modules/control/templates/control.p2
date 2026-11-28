@@ -5,13 +5,6 @@
 {% block content %}
 <h1 class="title">Control</h1>
 
-{% if result %}
-<div class="notification {% if result.Warn %}is-warning{% else %}is-success{% endif %} is-light" role="status">
-  <p class="has-text-weight-bold">{{ result.Title }}</p>
-  <p>{{ result.Summary }}</p>
-</div>
-{% endif %}
-
 {% if rejected %}
 <div class="notification is-danger is-light" role="alert">
   <p class="has-text-weight-bold">Nothing was changed.</p>

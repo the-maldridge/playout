@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,6 +236,18 @@ func TestPlayerFailureOnDashboard(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("displays page lacks %q", want)
 		}
+	}
+	// Timestamps come through the framework's datetime filter: the token's
+	// last use (recorded since the framework writes it) and last seen, on
+	// this page and the dashboard.
+	const stamp = `\d{4}-\d{2}-\d{2} \d{2}:\d{2}`
+	for _, re := range []string{`used ` + stamp + `<`, `<td>` + stamp + `:\d{2}</td>`} {
+		if !regexp.MustCompile(re).MatchString(body) {
+			t.Errorf("displays page lacks %s", re)
+		}
+	}
+	if home := webapptest.Body(t, la.Get("/")); !regexp.MustCompile(`<td>` + stamp + `:\d{2}</td>`).MatchString(home) {
+		t.Error("the dashboard lacks a last-seen time")
 	}
 }
 
