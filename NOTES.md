@@ -1,0 +1,223 @@
+# Notes
+
+Working notes for the build described in `DESIGN.md`: framework findings,
+deviations from the design, and a log per phase.
+
+## Deviations from DESIGN.md
+
+- **Module path** is `github.com/the-maldridge/playout`, not `signage`. The
+  repository was initialised with it before the design was handed over.
+- **Theme** is `github.com/the-maldridge/webapp-bulma` (`WithTheme("bulma")`),
+  not `theme/builtin`. The owner asked for the Bulma theme on all admin
+  screens.
+- **Environment prefix** is `PLAYOUT`, so the design's `DATA_DIR`, `FFMPEG`,
+  `FFPROBE` are `PLAYOUT_DATA_DIR`, `PLAYOUT_FFMPEG`, `PLAYOUT_FFPROBE`.
+- **Framework versions** are the published releases: webapp v0.0.2,
+  webapp-bulma v0.0.3, authware v0.1.7. There is no `go.work`; the local
+  `~/Documents/webapp` checkout has unreleased commits (blob package) that this
+  project does not use.
+- **`GET /` is public in Phase 0** so the acceptance test can render it without
+  credentials. Phase 3 puts it behind the admin guard.
+
+## Framework findings
+
+Sources: `go doc -all` for each package (resolved against the versions in
+`go.mod`), the v0.0.2 module source under `$GOMODCACHE`, and
+`git show v0.0.2:examples/tasks/{main,module,helpers_test}.go` in the webapp
+checkout.
+
+### 1. App and config construction
+
+`webapp.New(opts...)` (`go doc github.com/the-maldridge/webapp.New`). Options
+beat env, env beats defaults. `WithEnvPrefix("PLAYOUT")` makes the framework
+read `PLAYOUT_ADDR` (default `:8080`), `PLAYOUT_DEBUG`, `PLAYOUT_PRODUCTION`,
+`PLAYOUT_COOKIE_SECURE`, `PLAYOUT_MODULES`, `PLAYOUT_THEME`, and the database
+keys `PLAYOUT_DB_DRIVER`, `PLAYOUT_DB` (SQLite path), `PLAYOUT_DB_DSN`
+(`go doc .../webapp/db`). Values parse strictly (`PLAYOUT_DEBUG=ture` is a
+startup error).
+
+The DB path is set with `webapp.WithDBOptions(db.WithPath(...))`. The
+controller uses `$PLAYOUT_DATA_DIR/playout.db` unless one of the `PLAYOUT_DB*`
+variables is set, which is the same pattern as `examples/tasks/main.go`
+`dbConfigured`.
+
+Session key: `AUTHWARE_SESSION_KEY` (`go doc .../webapp/auth.EnvSessionKey`;
+the name is not prefixed). Development needs nothing, because a missing key
+becomes a per-process random key (so sessions die on restart). Production
+(`PLAYOUT_PRODUCTION=true`) refuses to start without it (`InstallAuth` in
+`installauth.go`). Plain-HTTP development also needs `PLAYOUT_DEBUG=true` or
+`PLAYOUT_COOKIE_SECURE=false`, because cookies are `Secure` otherwise. The
+Makefile's `run-controller` sets `PLAYOUT_DEBUG=true`.
+
+### 2. Models: registration and migration
+
+Models are registered before the database opens with `webapp.WithComponent(models...)`
+(plain structs, or a value implementing `Component{ Models() []any }`).
+`App.RegisterComponent` does it after construction and migrates immediately.
+A module whose value implements `Component` contributes its models during
+`New`. Migration is AutoMigrate on every boot, then versioned
+`db.Migration{Version, Up}` in lexical order inside transactions
+(`go doc .../webapp/db`). `Migrator.Migrate(ctx, *db.DB)` runs after sync for
+seeding or indexes. Register referenced models before their referrers
+(Postgres FK ordering). Queries use `db.G[T](d)`, and the whole filter must be
+on the generic chain. Multi-row writes use `db.Transaction(ctx, d, fn)`, which
+is what the Meta counter increment will use.
+
+### 3. Modules
+
+A `webapp.ModuleInfo{Name, Permissions, Dependencies, Required, Factory}`
+(`go doc ...webapp.ModuleInfo`), supplied with `webapp.Register` in `init`
+(global) or `webapp.WithModule(...)` (per app). The controller will use
+`WithModule` from `controller.WebOptions`, so tests and production get the
+same set without process-global state. The value `Factory(*webapp.Scope)`
+returns implements any of `RouteContributor` (`Routes(r webapp.Router)`, where
+routes go), `Templater`, `Staticer`, `Navigator`, `Component`, `Migrator`.
+`Scope` gives `App()`, `DB()`, `Log()`, and dependency values. Modules load in
+dependency order, then alphabetically.
+
+A module declares the permissions it owns. Two modules may not declare the
+same grant (`examples/tasks/module.go` comments, `Register` doc).
+
+### 4. Rendering, forms, result messages
+
+`a.View(w, r, "@playout/page.p2", webapp.Context{...})` renders with status 200.
+Templates `{% extends "@core/base.p2" %}` and fill `title`, `head`, `content`.
+Ambient context: `user`, `isAuthenticated`, `can("MOD:GRANT")`, `csrfInput`
+(write `{{ csrfInput }}` in every form), `siteTitle`, `navElements`.
+Error-returning handlers (`r.GetErr`, `a.WrapErr`, `a.Guarded(p, a.WrapErr(h))`)
+send failures to `a.Fail`. `webapp.ErrNotFound` gives 404 and `*webapp.BadInput`
+gives 400. Form params come from `webapp.FormString/FormInt/FormIntDefault/FormBool/FormUint`
+(errors are not optional) and path params from `webapp.ParamUint` or `URLParam`.
+
+Validation failure: return `&webapp.Rejected{Template, Values, Reasons}`. It
+re-renders the form with status 422 and the reasons. Success: `a.SeeOther(w, r, url)`
+gives a 303. **There is no flash-message facility** (searched v0.0.2 for
+"flash"). The control page will report "applied to N, M fell back, K offline"
+by redirecting with numeric query parameters (`?applied=2&fallback=1&offline=0`)
+and rendering them. It never echoes free text from the URL.
+
+### 5. Guards, admin-only, first admin
+
+`r.Guard(perm, h)`, `a.Guarded(perm, h)`, or `r.Use(a.Guard(perm))` /
+`a.RequireLogin()` for a subtree (`go doc ...webapp.Router.Guard`). A user
+holds `MOD:GRANT` by having a group of exactly that name, or `MOD:ADMIN`, or
+`CORE:ADMIN` (`auth/perm.go` `holds`). Anonymous requests get 401 and the wrong
+grant gets 403.
+
+**Admin mechanism chosen:** a single operator role, the framework superuser
+`CORE:ADMIN` (`auth.CoreAdmin()`). Admin routes are guarded with
+`auth.CoreAdmin()`. This needs no module to "own" a shared `PLAYOUT:ADMIN`
+grant, which several modules would otherwise have to share (see 3).
+Per-user permissions are out of scope (DESIGN §9).
+
+There is no install-auth or signup flow in the framework, by design
+(`Service.CreateAccount` doc). The first admin is created at boot from
+`PLAYOUT_BOOTSTRAP_IDENTITY` / `PLAYOUT_BOOTSTRAP_PASSWORD`, the same pattern
+as `examples/tasks/main.go` `bootstrap`. It is idempotent, never resets a
+changed password, and grants `CORE:ADMIN`. Login and logout are
+`svc.LoginHandler(auth.LoginOptions{OnFailure: re-render @core/login.p2})`
+and `svc.LogoutHandler("/login")`, both POST, plus a `GET /login` page that
+renders `@core/login.p2`. Implemented in `internal/controller/app.go`.
+
+### 6. Display identities and bearer tokens
+
+**Yes, natively, with no apitoken backend needed.** The framework's database
+token mechanism is in the token chain by default.
+`svc.NewToken(ctx, identity, name, 0)` returns the plaintext once
+(`NewTokenResult.Token`) and stores only a SHA-256 digest.
+`svc.RevokeToken(ctx, id)` disables it, and `svc.ListTokens(ctx, identity)`
+lists them. A token request is verified against `Authorization: Bearer ...`
+and appears to handlers as a normal user: `auth.UserFrom(r)`,
+`auth.MustIdentity(r)`, `svc.Info(r).Via == auth.ViaToken`.
+
+Things learned from the source (`auth/service.go` `dbMechanism.AuthToken`)
+that decide Phase 3:
+
+- A token's groups are read **from the group table on every request**, not
+  frozen in the token. Revoking a group therefore takes effect immediately for
+  tokens, unlike for sessions.
+- **The account's `Disabled` flag is not consulted for tokens.** Disabling a
+  display must therefore revoke its tokens or its group, not just call
+  `SetDisabled`.
+- A token identity needs no `Account` row (tokens key off `Identity`). Groups
+  are rows keyed by identity, so `svc.Grant` works without an account.
+
+**Mechanism chosen:** each display is the identity `display-<slug>` (already
+lower case, so normalization is a no-op), holding group `DISPLAYS:PLAY`,
+declared by the `displays` module, with one never-expiring DB token named
+`player`. The WS and media routes guard on `DISPLAYS:PLAY`. The handler
+derives the display ID from `auth.MustIdentity(r)` by stripping the prefix and
+refuses identities without it, so an admin session cannot open a display
+socket. Disable revokes the group (token rejected at once). Delete revokes the
+tokens and the group. The `DisplayToken` fallback model is not needed.
+
+### 7. Raw handlers (WebSocket, file serving) behind a guard
+
+`r.Handle(pattern, a.Guard(perm)(h))` or `r.With(a.Guard(perm)).Handle(...)`
+for any `http.Handler`. `r.Mount(pattern, h)` attaches a sub-handler. The
+framework's response wrapper (`stack.go` `trackingWriter`) forwards `Hijack`,
+`Flush`, and `Unwrap`, so `websocket.Accept` can hijack through the
+middleware stack.
+
+**To verify in Phase 4:** `http.Server.WriteTimeout` defaults to 45 s
+(`webapp.DefaultWriteTimeout`). Confirm that a hijacked WebSocket outlives it,
+or raise it via `WithTimeouts`. CSRF does not affect the WS endpoint: it is a
+GET, and its `Authorization` header verifies.
+
+**Mechanism chosen:** a `ws` module registering
+`r.Handle("/ws/display", a.Guard(displays.PermPlay)(wsHandler))`.
+
+### 8. Static assets and embedded templates
+
+Templates are embedded with `//go:embed templates` and mounted with
+`webapp.WithTemplates("playout", fsys)` (application) or a module's
+`Templater` (`Templates() (ns, fs.FS)`). They are referenced as
+`@playout/name.p2`. A module's static assets come from
+`Staticer.Static() (ns, fs.FS)` and are served at `/static/<ns>/`, with
+fingerprint ETag and `Cache-Control` set by the framework (DESIGN §8.5).
+`a.ModuleAsset(ns, name)` gives a cache-busted URL. The theme's own assets are
+under `/static/core/`. Templates must not use inline `<script>` if the theme's
+CSP stance is kept (bulma AGENTS.md).
+
+### 9. webapptest and testas
+
+`webapptest.NewApp(t, opts...)` builds a real app with a temp SQLite database
+(or `WEBAPPTEST_PG_DSN`), with logging discarded and cleanup on `t.Cleanup`.
+`a.InstallAuth()` installs a real auth service. `a.Account(id, pw, groups...)`
+creates accounts. `a.SignIn(id, groups...)` mints a real session cookie, which
+satisfies guards. `a.Get/PostForm/PostFormValues/PostFormNoCSRF/Do/Follow`
+drive requests in-process. The client keeps cookies, does not follow
+redirects, and `PostForm` adds CSRF. After `SignIn`, a GET of any page is
+needed to mint a CSRF token bound to the new identity
+(`examples/tasks/helpers_test.go` `signInFor`).
+
+`testas.As(req, id, groups...)` stamps an identity on a request for
+handler-level tests. **It cannot satisfy a guard** (deliberately). Bearer
+requests are tested with `a.Do(req)` and a real `NewToken` plaintext.
+In-process `webapptest` cannot hijack connections, so WebSocket tests
+(Phase 4) need `httptest.NewServer(a.Handler)`.
+
+## Phase log
+
+### Phase 0: scaffold
+
+Built:
+- `cmd/controller`, which boots the webapp app with SQLite under
+  `PLAYOUT_DATA_DIR`, the Bulma theme, auth installed, bootstrap admin, and
+  login/logout.
+- `GET /` renders `@playout/home.p2` ("Signage controller").
+- Placeholder `cmd/player` and `cmd/fakeplayer`.
+- `Makefile` (`all fmt vet build test player-nocgo run-controller clean`),
+  `.gitignore`, `AGENTS.md`, this file, and a copy of `DESIGN.md`.
+
+Verified:
+- `make all` is green, including `player-nocgo` and its dependency check.
+- `internal/controller` tests: `GET /` returns 200, contains the title, and
+  links bulma.min.css; `GET /login` returns 200; config validation.
+- Manual run of `bin/controller` with debug on and a bootstrap identity:
+  - `/` renders with the Bulma theme.
+  - POST `/login` with the CSRF field returns 303, after which `/` shows
+    "Signed in as admin".
+  - `playout.db` is created under the data dir.
+  - SIGTERM logs `webapp: shutting down` and releases the port.
+- Not opened in a GUI browser; rendering was checked over HTTP.

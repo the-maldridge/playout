@@ -1,0 +1,182 @@
+package controller
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+
+	"github.com/the-maldridge/webapp"
+	"github.com/the-maldridge/webapp/auth"
+	"github.com/the-maldridge/webapp/db"
+
+	// The Bulma theme registers itself as "bulma" in init; WithTheme
+	// below selects it.
+	_ "github.com/the-maldridge/webapp-bulma"
+)
+
+// TemplateNamespace is the namespace the controller's own templates are
+// mounted under, so pages render as "@playout/home.p2".
+const TemplateNamespace = "playout"
+
+// ThemeName is the theme every admin page renders with.
+const ThemeName = "bulma"
+
+//go:embed templates
+var templateFS embed.FS
+
+// Templates returns the controller's templates rooted at the templates
+// directory.
+func Templates() fs.FS {
+	sub, err := fs.Sub(templateFS, "templates")
+	if err != nil {
+		// Unreachable: the embed directive names the directory literally.
+		panic("controller: embedded templates missing: " + err.Error())
+	}
+	return sub
+}
+
+// WebOptions are the construction options shared by the real controller and
+// its tests. The database is deliberately not among them: production picks a
+// file under DataDir, tests get webapptest's temporary database.
+func WebOptions(cfg Config) []webapp.Option {
+	return []webapp.Option{
+		webapp.WithEnvPrefix(EnvPrefix),
+		webapp.WithSiteTitle(SiteTitle),
+		webapp.WithTheme(ThemeName),
+		webapp.WithTemplates(TemplateNamespace, Templates()),
+	}
+}
+
+// New builds the production controller: the application, its database
+// under DataDir, authentication, the bootstrap account, and routes.
+func New(cfg Config, extra ...webapp.Option) (*webapp.App, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+		return nil, fmt.Errorf("data directory: %w", err)
+	}
+
+	opts := WebOptions(cfg)
+	if !dbConfigured() {
+		opts = append(opts, webapp.WithDBOptions(db.WithPath(cfg.DBPath())))
+	}
+	opts = append(opts, extra...)
+
+	a, err := webapp.New(opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	svc, err := auth.New(a.DB, auth.WithLogger(slog.Default()))
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("authentication: %w", err)
+	}
+	if err := a.RegisterComponent(svc); err != nil {
+		a.Close()
+		return nil, fmt.Errorf("authentication schema: %w", err)
+	}
+	if err := a.InstallAuth(svc); err != nil {
+		a.Close()
+		return nil, fmt.Errorf("authentication: %w", err)
+	}
+	if err := bootstrap(context.Background(), svc, cfg); err != nil {
+		a.Close()
+		return nil, err
+	}
+
+	Routes(a)
+	return a, nil
+}
+
+// AdminGroups are the memberships the bootstrap account receives.
+//
+// CORE:ADMIN is the framework's superuser grant. Per-user permissions are out
+// of scope for v1, so the one operator role is the superuser.
+var AdminGroups = []string{auth.CoreAdmin().String()}
+
+// bootstrap makes sure the configured first administrator exists. It is
+// idempotent and never overwrites a password changed after the first boot.
+func bootstrap(ctx context.Context, svc *auth.Service, cfg Config) error {
+	if cfg.BootstrapIdentity == "" {
+		return nil
+	}
+	if _, err := svc.Account(ctx, cfg.BootstrapIdentity); err != nil {
+		if _, err := svc.CreateAccount(ctx, cfg.BootstrapIdentity, cfg.BootstrapPassword); err != nil {
+			return fmt.Errorf("bootstrap account %s: %w", cfg.BootstrapIdentity, err)
+		}
+		slog.Info("bootstrap account created", "identity", cfg.BootstrapIdentity)
+	}
+	for _, g := range AdminGroups {
+		if err := svc.Grant(ctx, cfg.BootstrapIdentity, g); err != nil {
+			return fmt.Errorf("grant %s to %s: %w", g, cfg.BootstrapIdentity, err)
+		}
+	}
+	return nil
+}
+
+// Routes registers the application-level routes: the home page and sign in
+// and out. Feature routes belong to modules.
+//
+// Call it after authentication is installed.
+func Routes(a *webapp.App) {
+	a.Route("/", func(r webapp.Router) {
+		r.Get("/", r.Public(home(a)))
+		r.Get("/login", r.Public(loginPage(a)))
+		r.Post("/login", r.Public(signIn(a)))
+		r.Post("/logout", r.RequireLogin(logout(a)))
+	})
+}
+
+func home(a *webapp.App) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		a.View(w, r, "@playout/home.p2", webapp.Context{})
+	}
+}
+
+func loginPage(a *webapp.App) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		a.View(w, r, "@core/login.p2", webapp.Context{
+			"action": "/login",
+			"next":   r.URL.Query().Get(auth.NextField),
+		})
+	}
+}
+
+func signIn(a *webapp.App) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		svc := a.AuthService()
+		if svc == nil {
+			a.Fail(w, r, http.StatusInternalServerError, errors.New("authentication is not installed"))
+			return
+		}
+		svc.LoginHandler(auth.LoginOptions{
+			Fallback: "/",
+			OnFailure: func(w http.ResponseWriter, r *http.Request, next string, err error) {
+				a.View(w, r, "@core/login.p2", webapp.Context{
+					"action":     "/login",
+					"next":       next,
+					"username":   r.FormValue(auth.UsernameField),
+					"loginError": "That username and password did not match.",
+				})
+			},
+		})(w, r)
+	}
+}
+
+func logout(a *webapp.App) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		svc := a.AuthService()
+		if svc == nil {
+			a.Fail(w, r, http.StatusInternalServerError, errors.New("authentication is not installed"))
+			return
+		}
+		svc.LogoutHandler("/login")(w, r)
+	}
+}
