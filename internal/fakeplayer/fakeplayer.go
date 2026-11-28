@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +21,7 @@ import (
 )
 
 // Path is the controller's display WebSocket endpoint.
-const Path = "/ws/display"
+const Path = proto.SocketPath
 
 // Config configures a fake player.
 type Config struct {
@@ -81,23 +79,7 @@ func New(cfg Config) (*Player, error) {
 }
 
 // SocketURL turns a controller base URL into the display WebSocket URL.
-func SocketURL(base string) (string, error) {
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", err
-	}
-	switch u.Scheme {
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	case "ws", "wss":
-	default:
-		return "", fmt.Errorf("fakeplayer: controller URL scheme %q is not http, https, ws, or wss", u.Scheme)
-	}
-	u.Path = strings.TrimSuffix(u.Path, "/") + Path
-	return u.String(), nil
-}
+func SocketURL(base string) (string, error) { return proto.SocketURL(base) }
 
 // DialError reports a refused upgrade, such as a bad or revoked token.
 type DialError struct {

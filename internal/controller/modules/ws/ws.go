@@ -29,7 +29,7 @@ import (
 const Name = "ws"
 
 // Path is the display WebSocket endpoint.
-const Path = "/ws/display"
+const Path = proto.SocketPath
 
 // Module describes the ws module.
 func Module(opts ...hub.Option) webapp.ModuleInfo {

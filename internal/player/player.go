@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +29,8 @@ type Player struct {
 	mu       sync.Mutex
 	state    *proto.State
 	offsetMS int64
-	ready    bool // the shell has said hello since the last navigation
+	ready    bool                   // the shell has said hello since the last navigation
+	prepared map[string]proto.State // by prepare ID, until committed
 
 	// OnEvent, if set, also receives every shell event.
 	OnEvent func(Event)
@@ -40,7 +42,7 @@ func New(page Page, log *slog.Logger) *Player {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Player{page: page, log: log}
+	return &Player{page: page, log: log, prepared: make(map[string]proto.State)}
 }
 
 // Hello is called when the shell has loaded: from now on, Eval reaches it.
@@ -61,6 +63,7 @@ func (p *Player) Hello(h Hello) {
 func (p *Player) Navigating() {
 	p.mu.Lock()
 	p.ready = false
+	clear(p.prepared)
 	p.mu.Unlock()
 }
 
@@ -83,14 +86,57 @@ func (p *Player) Event(e Event) {
 
 // SetState makes st the state to show: now if the shell has loaded,
 // otherwise when it does. The shell ignores a state it is already showing.
+// It supersedes any prepared state.
 func (p *Player) SetState(st proto.State) {
 	p.mu.Lock()
 	p.state = &st
+	clear(p.prepared)
 	ready := p.ready
 	p.mu.Unlock()
 	if ready {
 		p.eval("apply", st)
 	}
+}
+
+// Prepare has the shell load st hidden; the shell answers with a "ready"
+// event carrying id. It returns false, and does nothing, if the shell has
+// not loaded: it could not answer in time.
+func (p *Player) Prepare(id string, st proto.State) bool {
+	p.mu.Lock()
+	if !p.ready {
+		p.mu.Unlock()
+		return false
+	}
+	p.prepared[id] = st
+	p.mu.Unlock()
+	js, err := callJS("prepare", st)
+	if err != nil {
+		p.log.Error("cannot encode state", "error", err)
+		return false
+	}
+	idLit, _ := json.Marshal(id)
+	// window.__player.prepare("<id>", JSON.parse(...))
+	p.page.Eval(strings.Replace(js, "prepare(", "prepare("+string(idLit)+", ", 1))
+	return true
+}
+
+// Commit has the shell show the state prepared as id at server time atMS.
+// That state becomes the latest one, which a reloaded shell is sent. It
+// returns false for an unknown id (the shell reloaded since the prepare).
+func (p *Player) Commit(id string, atMS int64) bool {
+	p.mu.Lock()
+	st, ok := p.prepared[id]
+	delete(p.prepared, id)
+	if ok {
+		p.state = &st
+	}
+	p.mu.Unlock()
+	if !ok {
+		return false
+	}
+	idLit, _ := json.Marshal(id)
+	p.page.Eval(fmt.Sprintf("window.__player.commit(%s, %d)", idLit, atMS))
+	return true
 }
 
 // SetClock sets the offset from local to server time, in ms.

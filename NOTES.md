@@ -377,6 +377,79 @@ deviations from the design, and a log per phase.
   and `coder/websocket`, both imported directly, are in the direct
   `require` block.
 
+- **`Position` wraps times before the epoch** back through the cycle
+  (§4 clamps them to the epoch, and its vector "500, before epoch" was
+  `(0, 0)`; it is now `(2, 4500)`).
+  - Clamping froze a playlist on its first item for as long as the clock
+    was behind the epoch. A board with no real-time clock that boots
+    offline can sit at 1970, or at its last shutdown, and never reach the
+    controller to correct it.
+  - Wrapping keeps it advancing on schedule. Displays whose clocks are
+    wrong by different amounts are out of step with each other until a
+    clock sync, but each one still plays. The owner chose this over saving
+    the last server time and offset.
+  - `proto.Position` and `position.js` change together; the shared
+    vectors add 1 ms before the epoch, more than a cycle before, and a
+    1970 clock against a real epoch.
+- **Saved files survive a power cut.**
+  - A downloaded asset and `state.json` are each fsynced, renamed into
+    place, and then their directory is fsynced. Without the last step the
+    rename can be lost, and the player would resume the previous state, or
+    lack a file the saved state names.
+  - A directory that cannot be synced (Windows) is skipped: the rename
+    has already happened.
+- **Versions are checked per connection** (§6.2: apply every state whose
+  version is at least the current one).
+  - On one connection a state or prepare older than the newest seen is
+    ignored, and a commit is dropped if a newer state arrived after its
+    prepare. That is the case the check is for: the hub can push between a
+    prepare and its commit.
+  - The first state on a new connection is taken whatever its version, so a
+    controller whose counter restarted (a new database) is still followed,
+    not ignored until it catches up.
+- **When a state is shown** (§6.3: a state is ready when its assets are
+  cached; blank and page states apply at once).
+  - A playlist waits for its own assets, keeping the current content up. A
+    newer state supersedes one still waiting; the downloads carry on
+    either way.
+  - A page shows at once. A blank waits at most 5 s for its image, then
+    shows without it, since a blank is meant to apply at once.
+  - The covered `Content` and the `Fallback` image are downloaded in the
+    background, never waited for.
+  - A failed download is reported in the next `status` and retried every
+    5 s while the state is still wanted.
+- **Prepare is answered only if the assets are cached within 4 s**, under
+  the hub's 5 s ready timeout. Otherwise the player stays silent, and the
+  hub sends a plain state. A prepare while the shell has not loaded also
+  goes unanswered.
+- **Clock rounds** are five pings 200 ms apart, every 30 s and once at
+  connect. The round keeps the lowest-RTT sample. A round with no reply
+  keeps the old offset.
+- **Reconnect backoff** goes from 1 s to 15 s, ±20% jitter, and starts
+  again from 1 s after a connection that lasted 10 s. A refused token (401
+  or 403), a revoked display (close 4001), or a duplicate ID (close 4000)
+  is logged as such and retried every 15 s: never give up, as §6.2 says.
+- **Cache.**
+  - Downloads are verified by size and sha256, not just sha256. A body
+    longer than the asset fails without being read to the end.
+  - Three retries per download, waiting 1, 2, then 4 s. No resume of a
+    partial file: a failed `.part` is deleted.
+  - GC (over 2 GB, `-cache-limit-mb`) removes least recently *used* first:
+    the files of each applied state are touched. The assets of the state on
+    screen and downloads in progress are never removed.
+- **Player configuration.**
+  - `-controller`, `-id`, and the token fall back to `$PLAYOUT_CONTROLLER`,
+    `$PLAYOUT_DISPLAY_ID`, and `$PLAYOUT_DISPLAY_TOKEN`.
+  - `-token` works but is visible to other users in the process list, so
+    the environment is preferred.
+  - The display ID is trimmed and lower-cased, like the controller's.
+- **The saved state** is `<cache>/state.json` (and the assets are in
+  `<cache>/assets/`). It is written atomically, and read back with the same
+  strict decoding as `-state-file`.
+- **`proto.SocketURL` and `proto.HTTPBase`** turn a controller URL (http,
+  https, ws, or wss, with an optional path prefix) into the socket URL and
+  the asset base. The fakeplayer and the `ws` module use `proto.SocketPath`.
+
 ## Framework findings
 
 Sources: `go doc -all` for each package (resolved against the versions in
@@ -1179,3 +1252,110 @@ offset, media errors, the extra events, the framing sandbox, full
 navigation in Phase 9, the player flags and cache name, loopback
 hardening, the startup background, and the hand-edited `go.mod` (see
 Deviations). Finding: 13.
+
+### Phase 8: player connected to the controller
+
+Built:
+- `internal/player/clock.go`: `Clock`, a best-of-round offset estimate;
+  `NewSample`.
+- `internal/player/cache.go`: `Cache`.
+  - Fetch and Prefetch, two downloads at a time, shared between callers
+    and run under the cache's own context.
+  - Each download goes to a `.part` file, is checked by size and sha256,
+    then renamed into place.
+  - `CleanParts`, `Touch`, and LRU `GC` over a limit.
+- `internal/player/conn.go`: `Conn`.
+  - Reconnects with backoff; sends `hello` with the applied version.
+  - Takes `state`, `prepare`, and `commit` with per-connection version
+    checks, applying states through a worker that waits for their assets.
+  - Answers `ready` from the shell's event; sends `status` every 5 s, with
+    the item on screen, pending downloads, and errors since the last one.
+  - Clock rounds; `Resume` from `<cache>/state.json`.
+- `Player.Prepare` and `Player.Commit`: a commit makes the prepared state
+  the one a reloaded shell is sent.
+- `cmd/player`: `-controller`, `-id`, the token (from the environment by
+  default), and `-cache-limit-mb`; `-state-file` still runs without a
+  controller.
+- Fixed from Phase 7: the "player started" log line printed the loopback
+  URL with its per-run token in it.
+
+Verified:
+- Unit tests:
+  - **clock:** best sample of a round, and empty rounds;
+  - **cache:** download and verify; a wrong-bytes then short response
+    retried until the real file (the acceptance case); giving up after the
+    attempts; 404, 401, and a path in an asset ID; at most two at a time,
+    shared between callers; a cancelled wait leaving the download running;
+    `.part` cleanup; GC by limit, age, and in-use;
+  - **conn**, against a scripted fake controller whose clock runs 5 s
+    ahead:
+    - hello, and a playlist shown only once cached;
+    - the clock offset recovered within 10 ms;
+    - status with the item and errors, each error reported once;
+    - the state saved;
+    - a page superseding a playlist stuck downloading;
+    - a failed download reported and retried until it worked;
+    - a blank shown after `BlankWait`;
+    - prepare, ready, commit;
+    - a stale commit and an older state ignored;
+    - no ready when too slow or the shell is not loaded;
+    - reconnect with `applied_version`, and a lower version accepted on
+      a new connection;
+    - resume from disk with the controller refusing;
+    - a refused token retried at `BackoffMax`.
+  - Mutation checks fail the matching test:
+    - no sha256 check;
+    - no stale-commit check;
+    - no cancelling of a superseded wait. The test first missed this one,
+      because both states arrived before the worker woke; it now waits
+      until the playlist download has started.
+    - keeping the version floor across connections.
+- `TestPlayerAgainstController` (`internal/controller`): two real `Conn`s
+  and `Cache`s, with a stand-in page, against the real controller.
+  - A group playlist set from the control page is downloaded, verified
+    byte for byte, prepared, and committed by both players at the same
+    `at_ms`.
+  - Their status reaches the hub, the clock syncs, the state is saved,
+    and a pushed page arrives.
+- Real binaries on `DISPLAY=:0`: a fresh controller, set up through its own
+  pages by a script (sign in, group, two displays and tokens, upload the
+  Phase 7 media, playlist, play on the group).
+  - Two players with their own `-id` and `-cache` downloaded the four
+    assets (the video as transcoded by the controller) and played.
+  - Offset-corrected slide times (`at_ms` of the shell's `slide` events)
+    for 9 paired transitions differed by 20 ms (the first show, which
+    waits for loading) and then 0–1 ms.
+  - Both players share this machine's clock, so their offsets are 0. The
+    clock correction itself is checked by the unit test (a 5 s skew),
+    not here: `libfaketime` is not installed, and would not reach Go's
+    clock anyway.
+  - Controller stopped for 5 s and restarted: the player logged the close,
+    two refused dials, and the reconnect with `applied_version=7`. The
+    same state came back and the shell ignored it. Its window, captured
+    throughout, kept to the schedule with 0 dark or white frames in 200.
+  - Player restarted with the controller down: it logged "resumed saved
+    state" and played the playlist from its cache.
+  - A corrupted download was checked only by the unit test above. Doing it
+    with the real binaries needs a proxy that corrupts `/media/` and passes
+    WebSockets, which was not built.
+- Power cycle (after the owner asked whether the player survives one):
+  - Startup resumes `state.json` with or without the controller, but
+    nothing starts the player at boot yet (Phase 10).
+  - Two gaps found and fixed:
+    - a clock behind the epoch froze the slideshow on its first item.
+      `Position` now wraps. All 20 shared vectors pass in Go, in WebKit
+      (`player -selftest`), and in Chromium. Two of the new expectations
+      were first worked out by hand and were wrong; an independent
+      floor-mod check agreed with the code.
+    - renames were not made durable. `strace` of
+      `TestConnHelloStateAndClock` shows, for an asset and for
+      `state.json` alike: fsync of the file, rename, open of the
+      directory, fsync of the directory.
+  - Not tested: pulling the power on a real device. That belongs with the
+    Phase 10 boot setup.
+- `make all`, `make player-nocgo`, and `go test -race ./...` pass.
+
+Deviations: `Position` wrapping, durable saves, per-connection versions, when a state is shown, the prepare
+deadline, clock rounds, backoff on refusal, cache verification and GC,
+player configuration, the saved state's path, and the URL helpers (see
+Deviations).

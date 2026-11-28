@@ -19,11 +19,11 @@
     if (total <= 0) {
       return { idx: 0, offset: 0 };
     }
-    var t = nowMS - (playlist.epoch_ms || 0);
+    // Before the epoch wraps backwards through the cycle, as in Go.
+    var t = (nowMS - (playlist.epoch_ms || 0)) % total;
     if (t < 0) {
-      t = 0;
+      t += total;
     }
-    t = t % total;
     for (var j = 0; j < items.length; j++) {
       var d = items[j].dur_ms;
       if (d <= 0) {

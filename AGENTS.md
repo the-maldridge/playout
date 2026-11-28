@@ -111,7 +111,7 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 | Phase 6: control page | DESIGN §5.6, Phase 6 |
 | Phase 7: player shell + window (standalone) | DESIGN §6.4–6.7; `go doc github.com/crgimenes/glaze` and its `core` package; NOTES finding 13 |
 | Phase 8: player ↔ controller | DESIGN §6.2, §6.3; NOTES finding 13, Phase 7 deviations (scenes, no shell version check) |
-| Phase 9: takeover and blank end to end | DESIGN §6.5, Phase 9 |
+| Phase 9: takeover and blank end to end | DESIGN §6.5, Phase 9; NOTES Phase 6 failure rules, Phase 7–8 deviations |
 | Phase 10: hardening, docs, packaging | DESIGN Phase 10 |
 | Any webapp API question | `go doc github.com/the-maldridge/webapp/...` and the package `example_test.go` files; NOTES findings |
 
@@ -148,7 +148,16 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   sends `Eval` and `Navigate` through `Dispatch`. Set `Local` hooks before
   `Serve`.
 - **The shell shows the last state it is given**; version ordering is the
-  Go player's job. States reach the page only as a JSON string literal
+  Go player's job, done per connection in `player.Conn`: the first state
+  on a new connection is always taken.
+- **`player.Conn` reaches the page only through `Screen`** (`SetState`,
+  `Prepare`, `Commit`, `SetClock`), so it is tested without a window. A
+  state is shown once the assets it shows are cached (a page at once, a
+  blank after at most `BlankWait`); never block the applier on anything
+  else.
+- **The player cache** is `<cache>/assets/<sha256>.<ext>`, written only
+  by `player.Cache` (`.part`, size and sha256 check, rename). The loopback
+  server serves from it; nothing else writes there. States reach the page only as a JSON string literal
   through `JSON.parse` (`callJS`), never as code.
 - **Shell changes keep the shared vectors in step**: `position.js` and
   `proto.Position` both pass `internal/player/shell/position_vectors.json`.

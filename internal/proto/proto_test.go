@@ -31,7 +31,7 @@ func TestPositionDesignVectors(t *testing.T) {
 		{6000, 1, 0, "start of second item"},
 		{15999, 1, 9999, "end of second item"},
 		{21000, 0, 0, "wraps to cycle 1"},
-		{500, 0, 0, "before epoch"},
+		{500, 2, 4500, "before epoch wraps back (DESIGN had (0, 0); see NOTES)"},
 	}
 	for _, c := range cases {
 		idx, off := Position(p, c.now)

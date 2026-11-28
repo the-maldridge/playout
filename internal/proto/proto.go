@@ -290,8 +290,10 @@ func ValidatePageURL(raw string) error {
 // Position returns which item of p is on screen at server time nowMS and how
 // far into it, in milliseconds.
 //
-// The playlist loops from p.EpochMS. A time before the epoch is treated as
-// the epoch. A playlist with no positive total duration returns (0, 0)
+// The playlist loops from p.EpochMS, in both directions: a time before the
+// epoch is that far back in the cycle, so a display whose clock is behind
+// (a board without a real-time clock, booted offline) still advances
+// instead of holding the first item. A playlist with no positive total duration returns (0, 0)
 // rather than dividing by zero, and items with a non-positive duration are
 // never on screen.
 //
@@ -307,11 +309,10 @@ func Position(p Playlist, nowMS int64) (idx int, offsetMS int64) {
 	if total <= 0 {
 		return 0, 0
 	}
-	t := nowMS - p.EpochMS
+	t := (nowMS - p.EpochMS) % total
 	if t < 0 {
-		t = 0
+		t += total
 	}
-	t %= total
 	for i, it := range p.Items {
 		if it.DurMS <= 0 {
 			continue
