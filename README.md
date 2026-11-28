@@ -133,6 +133,22 @@ systemctl enable --now playout-controller
 Sign in at the controller's address with the bootstrap administrator,
 then remove the two `BOOTSTRAP` lines and restart.
 
+Create the other operators' accounts on the **Users** page (superuser
+only) and tick what each may do:
+
+| Permission | Allows |
+| --- | --- |
+| Media (`PLAYOUT:MEDIA`) | Uploading and deleting images and videos |
+| Playlists (`PLAYOUT:PLAYLIST`) | Building playlists |
+| Pages (`PLAYOUT:PAGE`) | Saving web pages |
+| Control (`PLAYOUT:CONTROL`) | Setting what targets normally show, and the fallback graphic |
+| Override (`PLAYOUT:OVERRIDE`) | Setting and clearing interventions (blank included) on the Override page |
+| Displays (`PLAYOUT:DISPLAYS`) | Displays, groups, and display tokens |
+| Playout administrator (`PLAYOUT:ADMIN`) | All of the above |
+| Superuser (`CORE:ADMIN`) | Everything, including the Users page |
+
+A change applies when the account next signs in.
+
 ## Display host
 
 ### Packages

@@ -27,6 +27,7 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/displays"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
 )
 
@@ -60,6 +61,7 @@ func Module(opts Options) webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
 		Dependencies: []string{state.Name},
+		Permissions:  []auth.Perm{perms.Media},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
@@ -198,23 +200,24 @@ func (l *Library) Templates() (string, fs.FS) {
 	return Name, sub
 }
 
-// Nav places Media in the navigation for administrators.
+// Nav places Media in the navigation for PLAYOUT:MEDIA.
 func (l *Library) Nav() []webapp.NavItem {
-	return []webapp.NavItem{{Weight: 70, Label: "Media", Href: "/media/", Perm: auth.CoreAdmin()}}
+	return []webapp.NavItem{{Weight: 70, Label: "Media", Href: "/media/", Perm: perms.Media}}
 }
 
 // Routes registers the library pages, the upload, and asset serving.
 func (l *Library) Routes(r webapp.Router) {
 	admin := func(h webapp.HandlerErr) http.HandlerFunc {
-		return l.app.Guarded(auth.CoreAdmin(), l.app.WrapErr(h))
+		return l.app.Guarded(perms.Media, l.app.WrapErr(h))
 	}
 	r.Route("/media", func(r webapp.Router) {
 		r.Get("/", admin(l.list))
-		r.Post("/upload", l.app.Guarded(auth.CoreAdmin(), l.up.PutHandler().ServeHTTP))
+		r.Post("/upload", l.app.Guarded(perms.Media, l.up.PutHandler().ServeHTTP))
 		r.Post("/{id}/delete", admin(l.delete))
 		// Players and admin pages both fetch assets: DISPLAYS:PLAY admits
-		// display tokens, and CORE:ADMIN satisfies it for admin sessions.
-		r.Get("/{file}", l.app.Guarded(displays.PermPlay, l.file))
+		// display tokens, and any operator grant admits a session (the
+		// media, playlist, and control pages all show thumbnails).
+		r.Get("/{file}", perms.AnyOf(l.app, l.file, append([]auth.Perm{displays.PermPlay}, perms.Operator...)...))
 	})
 }
 

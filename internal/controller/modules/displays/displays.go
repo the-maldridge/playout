@@ -22,6 +22,7 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
 )
 
@@ -36,7 +37,7 @@ func Module() webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
 		Dependencies: []string{state.Name, liveModule},
-		Permissions:  []auth.Perm{PermPlay},
+		Permissions:  []auth.Perm{PermPlay, perms.Displays},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
@@ -91,18 +92,18 @@ func (m *module) Templates() (string, fs.FS) {
 	return Name, sub
 }
 
-// Nav places Displays in the navigation for administrators.
+// Nav places Displays and Groups in the navigation for PLAYOUT:DISPLAYS.
 func (m *module) Nav() []webapp.NavItem {
 	return []webapp.NavItem{
-		{Weight: 80, Label: "Displays", Href: "/displays/", Perm: auth.CoreAdmin()},
-		{Weight: 79, Label: "Groups", Href: "/groups/", Perm: auth.CoreAdmin()},
+		{Weight: 80, Label: "Displays", Href: "/displays/", Perm: perms.Displays},
+		{Weight: 79, Label: "Groups", Href: "/groups/", Perm: perms.Displays},
 	}
 }
 
 // Routes registers the admin pages and the display diagnostic endpoint.
 func (m *module) Routes(r webapp.Router) {
 	admin := func(h webapp.HandlerErr) http.HandlerFunc {
-		return m.app.Guarded(auth.CoreAdmin(), m.app.WrapErr(h))
+		return m.app.Guarded(perms.Displays, m.app.WrapErr(h))
 	}
 	r.Route("/displays", func(r webapp.Router) {
 		r.Get("/", admin(m.list))

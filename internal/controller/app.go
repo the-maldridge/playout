@@ -20,7 +20,9 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/modules/pages"
 	"github.com/the-maldridge/playout/internal/controller/modules/playlists"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/modules/users"
 	"github.com/the-maldridge/playout/internal/controller/modules/ws"
+	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
@@ -78,6 +80,7 @@ func WebOptions(cfg Config) []webapp.Option {
 			playlists.Module(),
 			pages.Module(),
 			control.Module(control.Options{}),
+			users.Module(),
 		),
 	}
 }
@@ -127,8 +130,8 @@ func New(cfg Config, extra ...webapp.Option) (*webapp.App, error) {
 
 // AdminGroups are the memberships the bootstrap account receives.
 //
-// CORE:ADMIN is the framework's superuser grant. Per-user permissions are out
-// of scope for v1, so the one operator role is the superuser.
+// CORE:ADMIN is the framework's superuser grant: the bootstrap account must be
+// able to reach the Users page and grant everyone else their PLAYOUT grants.
 var AdminGroups = []string{auth.CoreAdmin().String()}
 
 // bootstrap makes sure the configured first administrator exists. It is
@@ -167,16 +170,16 @@ func Routes(a *webapp.App) {
 }
 
 // home is the dashboard. An anonymous visitor is sent to sign in, since this
-// is the address an operator types; anyone else must be an administrator.
+// is the address an operator types; anyone else must hold an operator grant.
 func home(a *webapp.App) http.HandlerFunc {
-	page := a.Guarded(auth.CoreAdmin(), a.WrapErr(func(w http.ResponseWriter, r *http.Request) error {
+	page := perms.AnyOf(a, a.WrapErr(func(w http.ResponseWriter, r *http.Request) error {
 		rows, online, err := dashboard(r.Context(), a)
 		if err != nil {
 			return err
 		}
 		a.View(w, r, "@playout/home.p2", webapp.Context{"rows": rows, "online": online})
 		return nil
-	}))
+	}), perms.Operator...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := auth.UserFrom(r); !ok {
 			a.SeeOther(w, r, "/login")

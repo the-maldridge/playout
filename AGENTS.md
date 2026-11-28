@@ -90,8 +90,9 @@ One Go module, `github.com/the-maldridge/playout`.
   **Standard library only.**
 - `internal/controller/{service,hub,media}`: logic with no HTTP; `hub` and
   `media` import no framework packages.
+- `internal/controller/perms`: the `PLAYOUT:*` grants and `AnyOf`.
 - `internal/controller/modules/*`: webapp modules (state, displays, ws, media,
-  playlists, pages, control). `ws` owns the one hub (`*ws.Live`). A module that
+  playlists, pages, control, users). `ws` owns the one hub (`*ws.Live`). A module that
   needs it depends on `"ws"` by name and asserts an interface it declares,
   because `ws` imports `displays`; don't import `modules/ws` from a module
   it depends on.
@@ -112,6 +113,7 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 | Phase 4: hub, `/ws/display`, fakeplayer | DESIGN §5.4; NOTES finding 7 |
 | Phase 5: media ingest, playlists | DESIGN §5.5, §5.6; NOTES findings 4, 7, 8 |
 | Phase 6: control page | DESIGN §5.6, Phase 6 |
+| Permissions, Users page | NOTES "Permissions split"; `internal/controller/perms` |
 | Phase 7: player shell + window (standalone) | DESIGN §6.4–6.7; `go doc github.com/crgimenes/glaze` and its `core` package; NOTES finding 13 |
 | Phase 8: player ↔ controller | DESIGN §6.2, §6.3; NOTES finding 13, Phase 7 deviations (scenes, no shell version check) |
 | Phase 9: takeover and blank end to end | DESIGN §6.5, Phase 9; NOTES failure rules, page checks, full navigation |
@@ -175,7 +177,15 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   `proto.Position` both pass `internal/player/shell/position_vectors.json`.
   Check the shell with `player -selftest -headless` (WebKit) as well as
   `make test` (Chromium, if installed).
-- **Admin routes guard on `auth.CoreAdmin()`.** Display routes guard on
+- **Operator routes guard on their `PLAYOUT:*` grant** (`internal/controller/perms`):
+  `MEDIA`, `PLAYLIST`, `PAGE`, `CONTROL` (`/control`: content and the
+  fallback), `OVERRIDE` (`/override`: interventions), `DISPLAYS` (displays,
+  groups, tokens). Each is declared by the module it guards. `PLAYOUT:ADMIN`
+  holds them all; `/users/` is `CORE:ADMIN` only. A page shared by
+  several grants uses `perms.AnyOf`. The layer a control action changes
+  comes from the page, never from a form field. A new operator page gets a
+  grant, a row in `perms`, and a line on the Users page (`described`).
+- Display routes guard on
   `displays.PermPlay` (`DISPLAYS:PLAY`) **and** call
   `displays.DisplayID(authSvc, r)`, which requires a bearer token and the
   `display-` identity prefix. The guard alone admits administrators, because

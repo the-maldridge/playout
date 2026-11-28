@@ -21,6 +21,7 @@ import (
 
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
 	"github.com/the-maldridge/playout/internal/proto"
 )
@@ -45,6 +46,7 @@ func Module() webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
 		Dependencies: []string{state.Name, liveModule},
+		Permissions:  []auth.Perm{perms.Playlist},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
@@ -85,12 +87,12 @@ func (m *module) Templates() (string, fs.FS) {
 }
 
 func (m *module) Nav() []webapp.NavItem {
-	return []webapp.NavItem{{Weight: 60, Label: "Playlists", Href: "/playlists/", Perm: auth.CoreAdmin()}}
+	return []webapp.NavItem{{Weight: 60, Label: "Playlists", Href: "/playlists/", Perm: perms.Playlist}}
 }
 
 func (m *module) Routes(r webapp.Router) {
 	admin := func(h webapp.HandlerErr) http.HandlerFunc {
-		return m.app.Guarded(auth.CoreAdmin(), m.app.WrapErr(h))
+		return m.app.Guarded(perms.Playlist, m.app.WrapErr(h))
 	}
 	r.Route("/playlists", func(r webapp.Router) {
 		r.Get("/", admin(m.list))

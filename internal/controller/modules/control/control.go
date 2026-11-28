@@ -1,16 +1,18 @@
-// Package control is the operator's control page. A target (every display,
-// a group, or one display) has two layers:
+// Package control is the operator's two pages for what displays show. A
+// target (every display, a group, or one display) has two layers:
 //
 //   - content, what its displays normally show: a playlist or a saved web
 //     page (a dashboard, say);
 //   - an intervention over the content until cleared: a playlist, a saved
 //     web page, or blank.
 //
-// Any intervention that applies to a display beats any content. Each action
-// stores the layer through the service, switches the displays whose state
-// changed with the hub's prepare/commit, and reports how it went. The page
-// also sets the organization's fallback graphic, shown when nothing is set,
-// when content fails, and by a blank that names no image.
+// Any intervention that applies to a display beats any content. Control
+// (PLAYOUT:CONTROL) sets content; Override (PLAYOUT:OVERRIDE) sets and
+// clears interventions. Each action stores the layer through the service,
+// switches the displays whose state changed with the hub's prepare/commit,
+// and reports how it went. Control also sets the organization's fallback
+// graphic, shown when nothing is set, when content fails, and by a blank
+// that names no image.
 package control
 
 import (
@@ -33,6 +35,7 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
 	"github.com/the-maldridge/playout/internal/proto"
 )
@@ -40,8 +43,11 @@ import (
 // Name is the module name.
 const Name = "control"
 
-// Path is the control page.
+// Path is the control page: content and the fallback graphic.
 const Path = "/control"
+
+// OverridePath is the override page: interventions.
+const OverridePath = "/override"
 
 // DefaultLead is how far after the last ready the displays switch: long
 // enough for the commit to reach every display before its time comes.
@@ -87,6 +93,7 @@ func Module(opts Options) webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
 		Dependencies: []string{state.Name, liveModule},
+		Permissions:  []auth.Perm{perms.Control, perms.Override},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
@@ -127,13 +134,38 @@ func (m *module) Templates() (string, fs.FS) {
 }
 
 func (m *module) Nav() []webapp.NavItem {
-	return []webapp.NavItem{{Weight: 90, Label: "Control", Href: Path, Perm: auth.CoreAdmin()}}
+	return []webapp.NavItem{
+		{Weight: 90, Label: "Control", Href: Path, Perm: perms.Control},
+		{Weight: 89, Label: "Override", Href: OverridePath, Perm: perms.Override},
+	}
 }
 
+// Routes registers the two pages, each guarded by its own grant. The layer
+// an action changes is the page's, never a form field, so the guard is the
+// whole permission check.
 func (m *module) Routes(r webapp.Router) {
-	r.Get(Path, m.app.Guarded(auth.CoreAdmin(), m.app.WrapErr(m.page)))
-	r.Post(Path, m.app.Guarded(auth.CoreAdmin(), m.app.WrapErr(m.act)))
+	for _, s := range []surface{controlSurface, overrideSurface} {
+		r.Get(s.Path, m.app.Guarded(s.Perm, m.app.WrapErr(m.page(s))))
+		r.Post(s.Path, m.app.Guarded(s.Perm, m.app.WrapErr(m.act(s))))
+	}
 }
+
+// surface is one of the two pages: Control sets the layer a target
+// normally shows, and the fallback graphic; Override sets the layer over it.
+type surface struct {
+	Path  string
+	Layer string
+	Title string
+	Perm  auth.Perm
+}
+
+var (
+	controlSurface  = surface{Path: Path, Layer: service.LayerContent, Title: "Control", Perm: perms.Control}
+	overrideSurface = surface{Path: OverridePath, Layer: service.LayerIntervention, Title: "Override", Perm: perms.Override}
+)
+
+// Override reports whether this is the intervention page.
+func (s surface) Override() bool { return s.Layer == service.LayerIntervention }
 
 // --- the page ---
 
@@ -165,21 +197,19 @@ type scopeRow struct {
 	Updated string
 }
 
-func (m *module) page(w http.ResponseWriter, r *http.Request) error {
-	q := r.URL.Query()
-	f := form{Target: service.ScopeAll}
-	if t := q.Get("target"); t != "" {
-		f.Target = t
+func (m *module) page(s surface) webapp.HandlerErr {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		f := form{Target: service.ScopeAll, Layer: s.Layer}
+		if t := r.URL.Query().Get("target"); t != "" {
+			f.Target = t
+		}
+		c, err := m.context(r.Context(), f, s)
+		if err != nil {
+			return err
+		}
+		m.app.View(w, r, "@control/control.p2", c)
+		return nil
 	}
-	if l := q.Get("layer"); l == service.LayerContent || l == service.LayerIntervention {
-		f.Layer = l
-	}
-	c, err := m.context(r.Context(), f)
-	if err != nil {
-		return err
-	}
-	m.app.View(w, r, "@control/control.p2", c)
-	return nil
 }
 
 // targets lists the scopes an action can target, as choices with selected
@@ -215,7 +245,7 @@ func (m *module) targets(ctx context.Context, selected string) (labels map[strin
 	return labels, all, gs, ds, nil
 }
 
-func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
+func (m *module) context(ctx context.Context, f form, s surface) (webapp.Context, error) {
 	labels, all, gs, ds, err := m.targets(ctx, f.Target)
 	if err != nil {
 		return nil, err
@@ -289,7 +319,7 @@ func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
 		"form": f, "all": all, "groups": gs, "displays": ds,
 		"playlists": plChoices, "pages": pageChoices, "blanks": blanks, "fallbacks": fallbacks,
 		"fallbackName": fallbackName, "scopes": rows, "targetLabels": labels,
-		"blankBlack": BlankBlack,
+		"blankBlack": BlankBlack, "surface": s,
 	}, nil
 }
 
@@ -342,22 +372,31 @@ type inputError string
 
 func (e inputError) Error() string { return string(e) }
 
-func (m *module) act(w http.ResponseWriter, r *http.Request) error {
+func (m *module) act(s surface) webapp.HandlerErr {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		return m.actOn(w, r, s)
+	}
+}
+
+func (m *module) actOn(w http.ResponseWriter, r *http.Request, s surface) error {
 	vals, err := webapp.FormValues(r)
 	if err != nil {
 		return err
 	}
 	get := func(k string) string { return strings.TrimSpace(vals.Get(k)) }
 	f := form{
-		Target: get("target"), Layer: get("layer"), Action: get("action"),
+		Target: get("target"), Layer: s.Layer, Action: get("action"),
 		Page: get("page_id"), Playlist: get("playlist_id"),
 		Blank: get("blank_asset_id"), Fallback: get("fallback_asset_id"),
 	}
 
 	var res result
-	if f.Action == ActionFallback {
+	switch {
+	case f.Action == ActionFallback && s.Override():
+		err = inputError("the fallback graphic is set on the Control page")
+	case f.Action == ActionFallback:
 		res, err = m.setFallback(r.Context(), f)
-	} else {
+	default:
 		res, err = m.apply(r.Context(), f)
 	}
 	if err != nil {
@@ -367,14 +406,14 @@ func (m *module) act(w http.ResponseWriter, r *http.Request) error {
 		if f.Target == "" {
 			f.Target = service.ScopeAll
 		}
-		c, cerr := m.context(r.Context(), f)
+		c, cerr := m.context(r.Context(), f, s)
 		if cerr != nil {
 			return cerr
 		}
 		return &webapp.Rejected{Template: "@control/control.p2", Values: c, Reasons: []string{err.Error()}}
 	}
-	// The summary travels as a flash; the query keeps the target and layer
-	// selected on the page the redirect lands on.
+	// The summary travels as a flash; the query keeps the target selected
+	// on the page the redirect lands on.
 	labels, _, _, _, err := m.targets(r.Context(), f.Target)
 	if err != nil {
 		return err
@@ -387,12 +426,11 @@ func (m *module) act(w http.ResponseWriter, r *http.Request) error {
 	if err := m.app.Flash(w, kind, v.Title+": "+v.Summary); err != nil {
 		return err
 	}
-	next := url.Values{}
+	next := s.Path
 	if f.Action != ActionFallback {
-		next.Set("target", f.Target)
-		next.Set("layer", f.Layer)
+		next += "?" + url.Values{"target": {f.Target}}.Encode()
 	}
-	m.app.SeeOther(w, r, Path+"?"+next.Encode())
+	m.app.SeeOther(w, r, next)
 	return nil
 }
 

@@ -1,0 +1,68 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Users · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<h1 class="title">Users</h1>
+<p class="subtitle is-6">Accounts that can sign in, and what each may do. Displays are not users; they are on the Displays page.</p>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">No account was created.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<h2 class="subtitle">New account</h2>
+<form method="post" action="/users/new" class="block">
+  {{ csrfInput }}
+  <div class="field is-grouped is-grouped-multiline">
+    <div class="control">
+      <input class="input" name="identity" type="text" value="{{ newIdentity }}" required maxlength="255" autocomplete="off" placeholder="Username" aria-label="Username">
+    </div>
+    <div class="control">
+      <input class="input" name="password" type="password" required autocomplete="new-password" placeholder="Password" aria-label="Password">
+    </div>
+    <div class="control">
+      <button class="button is-primary" type="submit">Create account</button>
+    </div>
+  </div>
+  <p class="help">A new account may do nothing until you choose its permissions on the next page.</p>
+</form>
+
+<hr>
+<h2 class="subtitle">Accounts</h2>
+{% if accounts %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead>
+    <tr><th>Username</th><th>Permissions</th><th>Status</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for a in accounts %}
+    <tr>
+      <td><code>{{ a.Identity }}</code></td>
+      <td>
+        {% if a.Roles %}
+        <div class="tags">{% for r in a.Roles %}<span class="tag">{{ r }}</span>{% endfor %}</div>
+        {% else %}<span class="has-text-grey">none</span>{% endif %}
+      </td>
+      <td>{% if a.Disabled %}<span class="tag is-warning is-light">disabled</span>{% else %}<span class="tag is-success is-light">active</span>{% endif %}</td>
+      <td class="has-text-right"><a class="button is-small" href="{{ accountPath }}?identity={{ a.Identity|urlencode }}">Edit</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if prev or next %}
+<nav class="buttons">
+  {% if prev %}<a class="button is-small" href="{{ prev }}">Previous</a>{% endif %}
+  {% if next %}<a class="button is-small" href="{{ next }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="notification">No accounts.</div>
+{% endif %}
+{% endblock %}

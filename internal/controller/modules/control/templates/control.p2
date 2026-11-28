@@ -1,9 +1,9 @@
 {% extends "@core/base.p2" %}
 
-{% block title %}Control · {{ siteTitle }}{% endblock %}
+{% block title %}{{ surface.Title }} · {{ siteTitle }}{% endblock %}
 
 {% block content %}
-<h1 class="title">Control</h1>
+<h1 class="title">{{ surface.Title }}</h1>
 
 {% if rejected %}
 <div class="notification is-danger is-light" role="alert">
@@ -14,7 +14,7 @@
 </div>
 {% endif %}
 
-<form method="post" action="/control" class="block">
+<form method="post" action="{{ surface.Path }}" class="block">
   {{ csrfInput }}
 
   <div class="columns">
@@ -42,18 +42,12 @@
     </div>
     <div class="column">
       <div class="field">
-        <span class="label">Layer</span>
-        <div class="control">
-          <label class="radio">
-            <input type="radio" name="layer" value="content" required{% if form.Layer == "content" %} checked{% endif %}>
-            <strong>Content</strong>: what the target normally shows
-          </label>
-          <br>
-          <label class="radio">
-            <input type="radio" name="layer" value="intervention" required{% if form.Layer == "intervention" %} checked{% endif %}>
-            <strong>Intervention</strong>: shown over all content until cleared
-          </label>
-        </div>
+        <span class="label">What this changes</span>
+        {% if surface.Override %}
+        <p>An <strong>intervention</strong>, shown over all content until it is cleared. What a target normally shows is set on <a href="/control">Control</a>.</p>
+        {% else %}
+        <p>The target's <strong>content</strong>, what it normally shows. Interventions over it are set on <a href="/override">Override</a>.</p>
+        {% endif %}
         <p class="help">A display shows the intervention that applies to it if there is one, otherwise its content,
           otherwise the fallback graphic. Within a layer a display's own setting beats its groups', which beat "All displays".</p>
       </div>
@@ -97,8 +91,9 @@
       {% endif %}
     </div>
 
+    {% if surface.Override %}
     <div class="column is-half">
-      <h2 class="subtitle">Blank <span class="tag is-light">intervention only</span></h2>
+      <h2 class="subtitle">Blank</h2>
       <div class="field">
         <div class="control">
           <div class="select">
@@ -112,10 +107,11 @@
       </div>
       <button class="button is-dark" type="submit" name="action" value="blank">Blank</button>
     </div>
+    {% endif %}
 
     <div class="column is-half">
       <h2 class="subtitle">Clear</h2>
-      <p class="block">Remove the target's own setting on this layer, so what is under it shows again.</p>
+      <p class="block">Remove the target's own {% if surface.Override %}intervention{% else %}content{% endif %}, so what is under it shows again.</p>
       <button class="button is-warning" type="submit" name="action" value="clear">Clear layer</button>
     </div>
   </div>
@@ -136,12 +132,13 @@
       <td>{{ s.Detail }}</td>
       <td>{{ s.Updated }}</td>
       <td class="has-text-right">
-        <form method="post" action="/control">
+        {% if s.Layer == surface.Layer %}
+        <form method="post" action="{{ surface.Path }}">
           {{ csrfInput }}
           <input type="hidden" name="target" value="{{ s.Key }}">
-          <input type="hidden" name="layer" value="{{ s.Layer }}">
           <button class="button is-small is-warning is-light" type="submit" name="action" value="clear">Clear</button>
         </form>
+        {% endif %}
       </td>
     </tr>
     {% endfor %}
@@ -152,10 +149,11 @@
 <div class="notification">Nothing is set; every display shows the fallback graphic ({{ fallbackName }}).</div>
 {% endif %}
 
+{% if not surface.Override %}
 <hr>
 <h2 class="subtitle">Fallback graphic</h2>
 <p class="block">Shown on a display with nothing set, when a display's content fails to load, and by a blank that names no image.</p>
-<form method="post" action="/control" class="block">
+<form method="post" action="{{ surface.Path }}" class="block">
   {{ csrfInput }}
   <div class="field has-addons">
     <div class="control">
@@ -169,4 +167,5 @@
     <div class="control"><button class="button" type="submit" name="action" value="fallback">Save</button></div>
   </div>
 </form>
+{% endif %}
 {% endblock %}

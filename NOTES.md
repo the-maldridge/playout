@@ -647,7 +647,10 @@ grant gets 403.
 `CORE:ADMIN` (`auth.CoreAdmin()`). Admin routes are guarded with
 `auth.CoreAdmin()`. This needs no module to "own" a shared `PLAYOUT:ADMIN`
 grant, which several modules would otherwise have to share (see 3).
-Per-user permissions are out of scope (DESIGN §9).
+Per-user permissions are out of scope (DESIGN §9). *Superseded by
+"Permissions split" in the log: each module now declares its own
+`PLAYOUT:<grant>`, and `PLAYOUT:ADMIN` is never declared; the framework's
+module-admin rule makes it hold them all.*
 
 There is no install-auth or signup flow in the framework, by design
 (`Service.CreateAccount` doc). The first admin is created at boot from
@@ -1749,3 +1752,54 @@ Verified: `make all` (workspace, siblings at webapp `84735fc`,
 webapp-bulma `0fc004a`), and `GOWORK=off go vet ./...` and
 `GOWORK=off go test ./...` against the published releases. `GOWORK=off go
 mod tidy` works again; the hand-editing note in Deviations is struck.
+
+### Permissions split
+
+The single superuser role is replaced by operator grants, all in the
+`PLAYOUT` module (`internal/controller/perms`), at the owner's direction:
+
+| Grant | Guards | Declared by |
+| --- | --- | --- |
+| `PLAYOUT:MEDIA` | `/media/` (list, upload, delete) | media |
+| `PLAYOUT:PLAYLIST` | `/playlists/` | playlists |
+| `PLAYOUT:PAGE` | `/pages/` | pages |
+| `PLAYOUT:CONTROL` | `/control`: content and the fallback graphic | control |
+| `PLAYOUT:OVERRIDE` | `/override`: interventions, blank included | control |
+| `PLAYOUT:DISPLAYS` | `/displays/`, `/groups/`, display tokens | displays |
+
+- `PLAYOUT:ADMIN` holds all six by the framework's module-admin rule;
+  `CORE:ADMIN` holds everything. The bootstrap account is still
+  `CORE:ADMIN`.
+- **Override is its own page.** The Control page used to set both layers.
+  `/control` and `/override` are now one template with a `surface` (path,
+  layer, grant), and the layer comes from the page, never from the form, so
+  each route's guard is the whole check. Both pages list everything set;
+  each offers Clear only on its own layer. Blank is on Override only, the
+  fallback graphic on Control only.
+- **The dashboard** (`/`) and **asset files** (`/media/<sha>.<ext>`) admit
+  any operator grant (`perms.AnyOf`), since every page shows thumbnails.
+  Asset files also admit `DISPLAYS:PLAY` as before. `PLAYOUT:DISPLAYS`
+  does not satisfy `DISPLAYS:PLAY`, as they are different modules.
+- **Users page** (`/users/`, module `users`, `CORE:ADMIN` only): create
+  accounts, set passwords, disable, and tick grants. It offers
+  `CORE:ADMIN`, `PLAYOUT:ADMIN`, and the PLAYOUT grants that loaded modules
+  declare (`App.Permissions`), leaves other groups alone, refuses
+  `display-` usernames, and does not let an administrator remove their own
+  `CORE:ADMIN` or disable themselves. Identities travel in a query or form
+  field, since one may contain `/`.
+- **Limits, from the framework:** a session carries the groups it was
+  issued with, so a grant change applies at the next sign-in, and a
+  disabled account's open session lasts until it expires. The page says so.
+  Checking the store per request (`Service.HasPerm(ctx, …)`) would close
+  that gap at a query per request; not done.
+- Pages was not in the owner's list of grants; it got its own
+  (`PLAYOUT:PAGE`) rather than riding on Playlist.
+
+Verified: `make all`; `TestPermissionMatrix` (every grant against every
+page and nav link), `TestControlAndOverrideLayers` (a forged `layer`
+field is ignored, each page refuses the other's grant),
+`TestMediaFilesForOperators`, and `TestUsersPage` (create, grant,
+lockout guards, sign in as the new account, disable). Smoke test on the
+binary: an Override-only account sees Override and the dashboard in the
+nav, and gets 403 elsewhere. `GOWORK=off go build ./...` still passes;
+nothing here needs a framework change.

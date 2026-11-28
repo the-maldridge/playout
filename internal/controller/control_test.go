@@ -35,11 +35,21 @@ func (f *fake) switched(t *testing.T) (proto.State, int64) {
 	return p.State, c.AtMS
 }
 
-// control posts one control action and returns the result page it
-// redirects to.
+// layerPath is the page that changes the layer v names: Override for an
+// intervention, Control otherwise. The field itself is not sent; the page
+// decides the layer.
+func layerPath(v url.Values) string {
+	if v.Get("layer") == service.LayerIntervention {
+		return control.OverridePath
+	}
+	return control.Path
+}
+
+// control posts one action to the page for its layer and returns the
+// result page it redirects to.
 func (la *liveApp) control(t *testing.T, v url.Values) string {
 	t.Helper()
-	resp := la.PostFormValues(control.Path, v)
+	resp := la.PostFormValues(layerPath(v), v)
 	body := webapptest.Body(t, resp)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("control %v = %d:\n%s", v, resp.StatusCode, body)
@@ -251,17 +261,17 @@ func TestPhase6Acceptance(t *testing.T) {
 			v    url.Values
 			want string
 		}{
-			"no page":        {url.Values{"action": {"page"}}, "choose a page"},
-			"missing page":   {url.Values{"action": {"page"}, "page_id": {"999"}}, "not found"},
-			"empty playlist": {url.Values{"action": {"playlist"}, "playlist_id": {strconv.Itoa(int(empty.ID))}}, "has no items"},
-			"no playlist":    {url.Values{"action": {"playlist"}}, "choose a playlist"},
-			"unknown action": {url.Values{"action": {"explode"}}, "choose an action"},
-			"bad target":     {url.Values{"action": {"blank"}, "target": {"group:x"}}, "choose a target"},
-			"missing group":  {url.Values{"action": {"blank"}, "target": {"group:999"}}, "not found"},
-			"missing image":  {url.Values{"action": {"blank"}, "blank_asset_id": {"999"}}, "not found"},
-			"blank content":  {url.Values{"action": {"blank"}, "layer": {content}}, "blank is an intervention"},
-			"no layer":       {url.Values{"action": {"blank"}, "layer": {"base"}}, "content or an intervention"},
-			"video fallback": {url.Values{"action": {"fallback"}, "fallback_asset_id": {"999"}}, "not found"},
+			"no page":           {url.Values{"action": {"page"}}, "choose a page"},
+			"missing page":      {url.Values{"action": {"page"}, "page_id": {"999"}}, "not found"},
+			"empty playlist":    {url.Values{"action": {"playlist"}, "playlist_id": {strconv.Itoa(int(empty.ID))}}, "has no items"},
+			"no playlist":       {url.Values{"action": {"playlist"}}, "choose a playlist"},
+			"unknown action":    {url.Values{"action": {"explode"}}, "choose an action"},
+			"bad target":        {url.Values{"action": {"blank"}, "target": {"group:x"}}, "choose a target"},
+			"missing group":     {url.Values{"action": {"blank"}, "target": {"group:999"}}, "not found"},
+			"missing image":     {url.Values{"action": {"blank"}, "blank_asset_id": {"999"}}, "not found"},
+			"blank content":     {url.Values{"action": {"blank"}, "layer": {content}}, "blank is an intervention"},
+			"override fallback": {url.Values{"action": {"fallback"}, "fallback_asset_id": {"999"}}, "set on the Control page"},
+			"video fallback":    {url.Values{"action": {"fallback"}, "layer": {content}, "fallback_asset_id": {"999"}}, "not found"},
 		} {
 			v := tc.v
 			if v.Get("target") == "" {
@@ -270,7 +280,7 @@ func TestPhase6Acceptance(t *testing.T) {
 			if v.Get("layer") == "" {
 				v.Set("layer", intervention)
 			}
-			resp := la.PostFormValues(control.Path, v)
+			resp := la.PostFormValues(layerPath(v), v)
 			body := webapptest.Body(t, resp)
 			if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, tc.want) {
 				t.Errorf("%s: %d, want 422 with %q", name, resp.StatusCode, tc.want)
@@ -281,20 +291,34 @@ func TestPhase6Acceptance(t *testing.T) {
 
 	t.Run("the page lists what is set and needs an admin with CSRF", func(t *testing.T) {
 		body := webapptest.Body(t, la.Get(control.Path))
-		for _, want := range []string{"All displays", "Loop", "Lobby (2)", "Display lobby-1", `name="layer" value="intervention"`,
-			`<span class="tag is-info is-light">content</span>`, "Fallback graphic (a.jpg)"} {
+		for _, want := range []string{"All displays", "Loop", "Lobby (2)", "Display lobby-1", `name="fallback_asset_id"`,
+			`<span class="tag is-info is-light">content</span>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("control page lacks %q", want)
 			}
 		}
-		resp := la.PostFormNoCSRF(control.Path, "target=all&layer=intervention&action=blank")
-		webapptest.Body(t, resp)
-		if resp.StatusCode != http.StatusForbidden {
-			t.Errorf("without CSRF = %d", resp.StatusCode)
+		if strings.Contains(body, `value="blank"`) {
+			t.Error("control page offers a blank")
 		}
-		rec := bearer(la.App, http.MethodGet, control.Path, tokens["cafe-1"])
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("display token on /control = %d", rec.Code)
+		body = webapptest.Body(t, la.Get(control.OverridePath))
+		for _, want := range []string{"All displays", "Loop", `value="blank"`, "Fallback graphic (a.jpg)"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("override page lacks %q", want)
+			}
+		}
+		if strings.Contains(body, `name="fallback_asset_id"`) {
+			t.Error("override page offers the fallback graphic")
+		}
+		for _, path := range []string{control.Path, control.OverridePath} {
+			resp := la.PostFormNoCSRF(path, "target=all&action=clear")
+			webapptest.Body(t, resp)
+			if resp.StatusCode != http.StatusForbidden {
+				t.Errorf("%s without CSRF = %d", path, resp.StatusCode)
+			}
+			rec := bearer(la.App, http.MethodGet, path, tokens["cafe-1"])
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("display token on %s = %d", path, rec.Code)
+			}
 		}
 	})
 }
