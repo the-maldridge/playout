@@ -80,12 +80,18 @@ missing. Consequences:
 One Go module, `github.com/the-maldridge/playout`.
 
 - `cmd/controller` → `internal/controller` (webapp, gorm, sqlite, bulma theme).
-- `cmd/player`, `cmd/fakeplayer` → `internal/player`, `internal/proto`. **CGo-free.**
-- `internal/proto`: wire types, envelope, `Position()`. **Standard library only.**
+- `cmd/player` → `internal/player`; `cmd/fakeplayer` → `internal/fakeplayer`
+  (importable, so tests run fake players in-process). Both use
+  `internal/proto`. **CGo-free.**
+- `internal/proto`: wire types, envelope, `Position()`, close codes.
+  **Standard library only.**
 - `internal/controller/{service,hub,media}`: logic with no HTTP; `hub` and
   `media` import no framework packages.
-- `internal/controller/modules/*`: webapp modules (displays, media, playlists,
-  control, ws).
+- `internal/controller/modules/*`: webapp modules (state, displays, ws, media,
+  playlists, control). `ws` owns the one hub (`*ws.Live`). A module that
+  needs it depends on `"ws"` by name and asserts an interface it declares,
+  because `ws` imports `displays`; don't import `modules/ws` from a module
+  it depends on.
 
 External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authware`
 (local checkouts through `go.work`; see "Workspace" above),
@@ -119,7 +125,11 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   token path.
 - **Level-triggered state.** Players receive the full effective state and
   apply it idempotently. A state deep-equal to the current one (ignoring
-  `Version`) is a no-op.
+  `Version`) is a no-op. After a state change, push to the affected displays
+  (`ws.Live.PushScope`, `Push`, or `Hub().Switch`); the hub resolves the
+  state at send time, so never build a state and queue it yourself.
+- **Revoking a display's credentials also closes its socket**
+  (`ws.Live.Revoke`). The token is checked only at upgrade.
 - **`State.Version` is the global change counter** (Meta row, incremented in
   the same transaction as any Scope write), never a per-scope value.
 - **Playlist `EpochMS` is stored with the scope** when triggered and is never

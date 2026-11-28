@@ -111,6 +111,59 @@ deviations from the design, and a log per phase.
   `CORE:ADMIN`.
 - **`GET /` is public in Phase 0** so the acceptance test can render it without
   credentials. Phase 3 puts it behind the admin guard.
+- **Hub API (Phase 4).**
+  - `Resolver` takes a context: `func(ctx, displayID) (proto.State, error)`.
+  - `Serve` also takes the peer address, for status:
+    `Serve(ctx, displayID, remote, conn)`.
+  - `PushAll(ids)` is `Push(ids...) []string`, which returns the displays
+    that were connected.
+  - Added `Disconnect(id, code, reason)` and `Close()`.
+- **Pushes are level-triggered requests, not messages.** `Push` queues "send
+  this display its current state"; the connection's writer resolves the
+  state when it actually sends. Pushes coalesce, and a display can never
+  receive an older state after a newer one. `prepare` and `commit` carry
+  explicit content and are queued in order. A display whose queue exceeds
+  64 items is disconnected (`CloseTooSlow`) rather than holding memory.
+- **Close codes** are in `internal/proto`:
+  - 4000 `CloseReplaced`: a newer connection for the same display took over.
+  - 4001 `CloseRevoked`: the display was disabled or deleted, or its token
+    was replaced.
+  - 4002 `CloseBadHello`: no hello, or one naming another display.
+  - 4003 `CloseTooSlow`.
+
+  Shutdown uses the standard 1001.
+- **Hello must name the authenticated display.** The display ID still comes
+  from the token; a hello naming a different display is closed with 4002
+  rather than trusted or silently ignored.
+- **Revocation closes the live socket.** The token is checked only at
+  upgrade, so disabling a display, deleting it, or replacing its token also
+  calls `ws.Live.Revoke`, which closes the socket with 4001. Saving an
+  enabled display pushes it its state, because its groups may have changed.
+- **Module wiring.**
+  - The `ws` module owns the hub and serves `/ws/display`; its value is
+    `*ws.Live`.
+  - The `displays` module depends on `ws` by name and asserts a `live`
+    interface it declares itself, rather than importing the package. `ws`
+    imports `displays` for `PermPlay` and `DisplayID`, so a direct import
+    would be a cycle.
+  - The dashboard (`GET /`) reads `*ws.Live` through `a.Module`.
+- **The fake player is a package** (`internal/fakeplayer`), so the
+  integration tests run three of them in-process. `cmd/fakeplayer` wraps
+  it.
+  - Flags: `-controller -id -token -ready-delay -silent -status-interval
+    -reconnect`.
+  - The token may come from `PLAYOUT_DISPLAY_TOKEN` instead of the flag,
+    which keeps it out of the process list.
+  - `-reconnect` is off by default. Two fake players sharing an ID would
+    otherwise replace each other forever.
+- **Last-seen persistence is throttled.** The hub calls `TouchDisplay` on
+  connect, on disconnect, and at most once a minute while connected. The
+  dashboard shows the hub's in-memory time for online displays.
+- **Timestamps are formatted in Go.** pongo2's `date` filter rejects
+  `*time.Time` ("filter input argument must be of type 'time.Time'"), which
+  every optional timestamp is. Phase 3's display list passed `LastSeen`
+  straight to it; that only went unnoticed because nothing set `LastSeen`
+  before Phase 4.
 
 ## Framework findings
 
@@ -252,10 +305,21 @@ framework's response wrapper (`stack.go` `trackingWriter`) forwards `Hijack`,
 `Flush`, and `Unwrap`, so `websocket.Accept` can hijack through the
 middleware stack.
 
-**To verify in Phase 4:** `http.Server.WriteTimeout` defaults to 45 s
-(`webapp.DefaultWriteTimeout`). Confirm that a hijacked WebSocket outlives it,
-or raise it via `WithTimeouts`. CSRF does not affect the WS endpoint: it is a
-GET, and its `Authorization` header verifies.
+**Verified in Phase 4:** the server's timeouts (45 s write and 30 s read by
+default) do not affect a hijacked WebSocket. `net/http` clears the
+connection's deadlines in `conn.hijackLocked` (`rwc.SetDeadline(time.Time{})`).
+The `http.Hijacker` doc still says deadlines "may" remain, so this was
+checked in the Go source. `TestPhase4Acceptance` serves the app through
+`ServeListener` with 1 s read and write timeouts and pushes to a socket
+after they have passed. An explicit clear through `http.ResponseController`
+was tried and removed: the test passes without it. CSRF does not affect the
+WS endpoint: it is a GET, and its `Authorization` header verifies.
+`WithTimeouts` refuses a `ReadTimeout` shorter than `ReadHeaderTimeout`.
+
+`srv.Shutdown` does not track hijacked connections, and modules have no
+shutdown hook. On SIGTERM, `Run` returns and the process exit drops the
+display sockets; players reconnect. `ws.Live.Close` closes them cleanly
+(with 1001) and is used by tests.
 
 **Mechanism chosen:** a `ws` module registering
 `r.Handle("/ws/display", a.Guard(displays.PermPlay)(wsHandler))`.
@@ -288,7 +352,22 @@ needed to mint a CSRF token bound to the new identity
 handler-level tests. **It cannot satisfy a guard** (deliberately). Bearer
 requests are tested with `a.Do(req)` and a real `NewToken` plaintext.
 In-process `webapptest` cannot hijack connections, so WebSocket tests
-(Phase 4) need `httptest.NewServer(a.Handler)`.
+(Phase 4) need a real listener. They use `a.ServeListener(ln)`, which
+applies the configured timeouts.
+
+**`a.SignIn(id, groups...)` puts the groups in the session only.** Nothing
+is granted in the database, so a bearer token issued to that identity
+holds no permissions. A test that needs a privileged token must
+`a.Auth.Grant` first. (Phase 4 caught a test that looked like it
+exercised `DisplayID` but was really refused by the guard.)
+
+### 10. Gap: `APIToken.LastUsedAt` is never written
+
+`auth.APIToken.LastUsedAt` is documented as "updated at most once per minute
+per token", but nothing in webapp or authware writes it (checked at
+webapp `1a9466f`). So the display list's "used …" line never appears. That
+is harmless, and the template already copes with nil. The fix belongs in the
+framework; it has not been made here.
 
 ## Phase log
 
@@ -496,3 +575,76 @@ for overlapping groups the most recent action wins.
     owner's live `./data`, `test-1`'s Lobby membership carried over, a
     display joined two groups, and the log had no errors.
 - `make all` passes, and so does `GOWORK=off go test ./...`.
+
+### Phase 4: hub, ws endpoint, fakeplayer
+
+Built:
+- `internal/controller/hub` (no framework imports):
+  - one connection per display, a newer one replacing the older;
+  - waits for `hello`, then sends exactly one `state`;
+  - coalescing level-triggered pushes;
+  - `Switch` with prepare, ready (5 s), and commit at a shared `at_ms`,
+    falling back to a plain state;
+  - answers the player's clock-sync `ping` with `pong`, stamped when sent;
+  - WebSocket keepalive pings every 10 s and a 10 s write timeout;
+  - status tracking, throttled last-seen updates, `Disconnect`, and `Close`.
+- `modules/ws`: `GET /ws/display`, guarded on `DISPLAYS:PLAY`, with the
+  display ID taken from `displays.DisplayID`. `*ws.Live` adds `Push`,
+  `PushScope`, `Revoke`, and `Online`.
+- The `displays` module: an edit pushes; disable, delete, and token
+  replacement revoke the live socket.
+- Dashboard at `GET /` showing status, display, mode, version, last seen,
+  and player version, refreshed every 10 s by a meta refresh (no script).
+- `internal/fakeplayer` and `cmd/fakeplayer`, which log JSON lines.
+- `proto` close codes 4000–4003.
+- Dependency: `github.com/coder/websocket` v1.8.15, which DESIGN names.
+
+Verified:
+- Hub unit tests over real WebSocket pairs, run with `-race` and
+  `-count=5`:
+  - exactly one state on connect;
+  - pushes reach only their targets;
+  - switch: two committed with the same `at_ms`, a silent player falls
+    back, an offline display is reported, and the committed state is
+    applied;
+  - replacement gives 4000, and the old connection's cleanup does not
+    unregister the new one;
+  - a hello mismatch gives 4002;
+  - pong carries the server clock, status reaches `Online`, and last-seen
+    is recorded on connect and disconnect;
+  - `Disconnect` gives 4001, and `Close` gives 1001 and returns.
+- `TestPhase4Acceptance` covers DESIGN's list, served on a real listener
+  with 1 s server timeouts and three fake players:
+  - one state each;
+  - the socket survives past the timeouts;
+  - a group scope pushes only to its group; an override wins, and
+    clearing it restores the group's state;
+  - `Switch` to two answering players and one silent one: identical
+    `at_ms`, the silent one gets a state, and the call returns in 5.0 s
+    (under 6);
+  - replacement;
+  - the dashboard shows 3 of 3 online, with the mode and player version;
+  - a bogus token gets 401, and an administrator's token gets 403;
+  - token replacement closes the socket with 4001 and the old token gets
+    401;
+  - disabling closes the socket with 4001 and the token gets 403;
+  - `LastSeen` is persisted and the display list renders it.
+- `TestDisplayEditPushes` (joining a group pushes the new state) and
+  `TestWSNeedsDisplayToken` (an admin session gets 403).
+- Mutation checks:
+  - dropping the `DisplayID` check fails the admin-token and admin-session
+    cases;
+  - dropping the revoke on rotate fails the acceptance test.
+- Real binaries: the controller plus `bin/fakeplayer` against a scratch
+  data dir.
+  - The fakeplayer log shows hello, state v1, pong (1 ms offset), and a
+    status.
+  - The dashboard shows "1 of 1 online" in blank mode.
+  - After a fix, stopping the fakeplayer sends close 1001; the controller
+    logs `peer closed: 1001` instead of EOF.
+- `make all` passes, and so does `GOWORK=off go test ./...`.
+
+Deviations: the hub API, coalescing pushes, close codes, hello matching,
+revocation closing sockets, module wiring, the fakeplayer package, and
+timestamps formatted in Go (see Deviations). Findings: 7 (deadlines verified),
+9 (`SignIn` groups are session-only), and 10 (`LastUsedAt` gap).

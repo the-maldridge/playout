@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
@@ -33,21 +34,43 @@ var templateFS embed.FS
 func Module() webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
-		Dependencies: []string{state.Name},
+		Dependencies: []string{state.Name, liveModule},
 		Permissions:  []auth.Perm{PermPlay},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
 				return nil, err
 			}
-			return &module{app: s.App(), svc: svc}, nil
+			v, err := s.MustDependency(liveModule)
+			if err != nil {
+				return nil, err
+			}
+			l, ok := v.(live)
+			if !ok {
+				return nil, fmt.Errorf("%s: module %q is %T, which cannot push or revoke", Name, liveModule, v)
+			}
+			return &module{app: s.App(), svc: svc, live: l}, nil
 		},
 	}
 }
 
+// liveModule is the name of the module that owns the display connections
+// (modules/ws). It is named rather than imported because that package
+// imports this one for display authentication.
+const liveModule = "ws"
+
+// live is what this module needs from the connected displays.
+type live interface {
+	// Push sends the current state to whichever of ids are connected.
+	Push(ids ...string) []string
+	// Revoke disconnects a display whose credentials were revoked.
+	Revoke(id string) bool
+}
+
 type module struct {
-	app *webapp.App
-	svc *service.Service
+	app  *webapp.App
+	svc  *service.Service
+	live live
 }
 
 var (
@@ -108,8 +131,19 @@ func (m *module) auth() (*auth.Service, error) {
 // row is one line of the list page.
 type row struct {
 	models.Display
-	Groups []models.Group // the groups the display is in, by name
-	Token  *auth.APIToken // the live player token, nil if none
+	Groups    []models.Group // the groups the display is in, by name
+	Token     *auth.APIToken // the live player token, nil if none
+	Seen      string         // LastSeen, formatted; empty for never
+	TokenUsed string         // the token's last use, formatted
+}
+
+// formatTime renders an optional timestamp for a page. It is done here
+// because pongo2's date filter rejects *time.Time.
+func formatTime(t *time.Time, layout string) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return t.Local().Format(layout)
 }
 
 func (m *module) list(w http.ResponseWriter, r *http.Request) error {
@@ -131,7 +165,7 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows := make([]row, 0, len(ds))
 	for _, d := range ds {
-		rw := row{Display: d}
+		rw := row{Display: d, Seen: formatTime(d.LastSeen, "2006-01-02 15:04:05")}
 		// groups is ordered by name, so the tags are too.
 		for _, g := range groups {
 			if slices.Contains(members[d.ID], g.ID) {
@@ -145,6 +179,7 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 		for i := range toks {
 			if !toks[i].Disabled {
 				rw.Token = &toks[i]
+				rw.TokenUsed = formatTime(toks[i].LastUsedAt, "2006-01-02 15:04")
 			}
 		}
 		rows = append(rows, rw)
@@ -320,6 +355,12 @@ func (m *module) update(w http.ResponseWriter, r *http.Request) error {
 	if err := setEnabled(r.Context(), a, d.ID, d.Enabled); err != nil {
 		return err
 	}
+	if d.Enabled {
+		// Its groups may have changed, and with them its state.
+		m.live.Push(d.ID)
+	} else {
+		m.live.Revoke(d.ID)
+	}
 	m.app.SeeOther(w, r, "/displays/")
 	return nil
 }
@@ -336,6 +377,7 @@ func (m *module) rotate(w http.ResponseWriter, r *http.Request) error {
 	if err := revokeTokens(r.Context(), a, d.ID); err != nil {
 		return err
 	}
+	m.live.Revoke(d.ID)
 	token, err := issueToken(r.Context(), a, d.ID)
 	if err != nil {
 		return err
@@ -362,6 +404,7 @@ func (m *module) destroy(w http.ResponseWriter, r *http.Request) error {
 	if err := m.svc.DeleteDisplay(r.Context(), id); err != nil {
 		return notFound(err)
 	}
+	m.live.Revoke(id)
 	m.app.SeeOther(w, r, "/displays/")
 	return nil
 }

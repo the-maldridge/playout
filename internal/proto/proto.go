@@ -37,6 +37,22 @@ const DefaultFadeMS = 600
 // MinItemDurMS is the shortest on-screen time an item may have.
 const MinItemDurMS = 1000
 
+// WebSocket close codes the controller uses beyond the standard ones, in
+// the 4000-4999 range RFC 6455 reserves for applications. A player
+// reconnects with backoff after any close; these tell it (and its log) why.
+const (
+	// CloseReplaced: a newer connection for the same display took over.
+	CloseReplaced = 4000
+	// CloseRevoked: the display was disabled or deleted, or its token was
+	// replaced. Reconnecting with the same token will be refused.
+	CloseRevoked = 4001
+	// CloseBadHello: the first message was not a hello, or its display ID
+	// does not match the token's.
+	CloseBadHello = 4002
+	// CloseTooSlow: the player fell too far behind reading its messages.
+	CloseTooSlow = 4003
+)
+
 // Asset is a media file a player downloads and caches.
 type Asset struct {
 	ID    string `json:"id"`     // sha256 hex of the stored file

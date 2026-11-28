@@ -2,10 +2,52 @@
 
 {% block title %}{{ siteTitle }}{% endblock %}
 
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+
 {% block content %}
-<h1 class="title">{{ siteTitle }}</h1>
-<p class="subtitle">Signed in as {{ user.Identity }}.</p>
-<div class="buttons">
-  <a class="button is-link" href="/displays/">Displays</a>
+<div class="level">
+  <div class="level-left">
+    <h1 class="title level-item">{{ siteTitle }}</h1>
+  </div>
+  <div class="level-right">
+    <p class="level-item has-text-grey is-size-7">{{ online }} of {{ rows|length }} online · refreshes every 10 s</p>
+  </div>
 </div>
+
+{% if rows %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead>
+    <tr>
+      <th>Status</th>
+      <th>Display</th>
+      <th>Mode</th>
+      <th>Version</th>
+      <th>Last seen</th>
+      <th>Player</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for d in rows %}
+    <tr>
+      <td>
+        {% if d.Online %}<span class="tag is-success">● online</span>
+        {% elif not d.Enabled %}<span class="tag is-warning is-light">disabled</span>
+        {% else %}<span class="tag is-light">○ offline</span>{% endif %}
+      </td>
+      <td><a href="/displays/{{ d.ID }}/edit"><code>{{ d.ID }}</code></a> {{ d.Name }}</td>
+      <td>{% if d.Mode %}{{ d.Mode }}{% else %}<span class="has-text-grey">–</span>{% endif %}</td>
+      <td>{% if d.Online %}{{ d.Version }}{% else %}<span class="has-text-grey">–</span>{% endif %}</td>
+      <td>{% if d.LastSeen %}{{ d.LastSeen }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
+      <td>{% if d.PlayerVersion %}<span class="is-size-7">{{ d.PlayerVersion }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">
+  No displays yet. <a href="/displays/new">Add one</a> to get a token for its player.
+</div>
+{% endif %}
 {% endblock %}

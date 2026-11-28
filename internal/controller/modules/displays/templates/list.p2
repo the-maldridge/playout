@@ -42,10 +42,10 @@
       <td>
         {% if d.Token %}
         <code>{{ d.Token.Prefix }}…</code>
-        {% if d.Token.LastUsedAt %}<br><span class="is-size-7 has-text-grey">used {{ d.Token.LastUsedAt|date:"2006-01-02 15:04" }}</span>{% endif %}
+        {% if d.TokenUsed %}<br><span class="is-size-7 has-text-grey">used {{ d.TokenUsed }}</span>{% endif %}
         {% else %}<span class="has-text-danger">none</span>{% endif %}
       </td>
-      <td>{% if d.LastSeen %}{{ d.LastSeen|date:"2006-01-02 15:04:05" }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
+      <td>{% if d.Seen %}{{ d.Seen }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
       <td class="has-text-right"><a class="button is-small" href="/displays/{{ d.ID }}/edit">Edit</a></td>
     </tr>
     {% endfor %}

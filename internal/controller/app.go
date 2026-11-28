@@ -9,10 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
+	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/displays"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
+	"github.com/the-maldridge/playout/internal/controller/modules/ws"
+	"github.com/the-maldridge/playout/internal/controller/service"
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
 	"github.com/the-maldridge/webapp/db"
@@ -56,6 +60,7 @@ func WebOptions(cfg Config) []webapp.Option {
 		webapp.WithDBOptions(db.WithMigrations(models.Migrations()...)),
 		webapp.WithModule(
 			state.Module(),
+			ws.Module(),
 			displays.Module(),
 		),
 	}
@@ -146,9 +151,14 @@ func Routes(a *webapp.App) {
 // home is the dashboard. An anonymous visitor is sent to sign in, since this
 // is the address an operator types; anyone else must be an administrator.
 func home(a *webapp.App) http.HandlerFunc {
-	page := a.Guarded(auth.CoreAdmin(), func(w http.ResponseWriter, r *http.Request) {
-		a.View(w, r, "@playout/home.p2", webapp.Context{})
-	})
+	page := a.Guarded(auth.CoreAdmin(), a.WrapErr(func(w http.ResponseWriter, r *http.Request) error {
+		rows, online, err := dashboard(r.Context(), a)
+		if err != nil {
+			return err
+		}
+		a.View(w, r, "@playout/home.p2", webapp.Context{"rows": rows, "online": online})
+		return nil
+	}))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := auth.UserFrom(r); !ok {
 			a.SeeOther(w, r, "/login")
@@ -197,4 +207,62 @@ func logout(a *webapp.App) http.HandlerFunc {
 		}
 		svc.LogoutHandler("/login")(w, r)
 	}
+}
+
+// statusRow is one display on the dashboard.
+type statusRow struct {
+	ID, Name      string
+	Enabled       bool
+	Online        bool
+	Mode          string
+	Version       int64
+	LastSeen      string // formatted; empty for never
+	PlayerVersion string
+}
+
+// TimeLayout is how admin pages show timestamps. Times are formatted in Go
+// because pongo2's date filter rejects *time.Time.
+const TimeLayout = "2006-01-02 15:04:05"
+
+func formatTime(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return t.Local().Format(TimeLayout)
+}
+
+// dashboard joins the display table with the hub's live status.
+func dashboard(ctx context.Context, a *webapp.App) ([]statusRow, int, error) {
+	sv, ok := a.Module(state.Name)
+	if !ok {
+		return nil, 0, errors.New("state module not loaded")
+	}
+	svc := sv.(*service.Service)
+	ds, err := svc.ListDisplays(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	live := map[string]hub.DisplayStatus{}
+	if lv, ok := a.Module(ws.Name); ok {
+		for _, s := range lv.(*ws.Live).Online() {
+			live[s.ID] = s
+		}
+	}
+	rows := make([]statusRow, 0, len(ds))
+	online := 0
+	for _, d := range ds {
+		row := statusRow{ID: d.ID, Name: d.Name, Enabled: d.Enabled, LastSeen: formatTime(d.LastSeen)}
+		if s, ok := live[d.ID]; ok {
+			online++
+			row.Online = true
+			row.Version = s.AppliedVersion
+			row.PlayerVersion = s.PlayerVersion
+			row.LastSeen = formatTime(&s.LastSeen)
+			if s.Status != nil {
+				row.Mode = s.Status.Mode
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, online, nil
 }
