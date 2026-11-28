@@ -12,10 +12,19 @@ deviations from the design, and a log per phase.
   screens.
 - **Environment prefix** is `PLAYOUT`, so the design's `DATA_DIR`, `FFMPEG`,
   `FFPROBE` are `PLAYOUT_DATA_DIR`, `PLAYOUT_FFMPEG`, `PLAYOUT_FFPROBE`.
-- **Framework versions** are the published releases: webapp v0.0.2,
-  webapp-bulma v0.0.3, authware v0.1.7. There is no `go.work`; the local
-  `~/Documents/webapp` checkout has unreleased commits (blob package) that this
-  project does not use.
+- **Framework versions.** `go.mod` requires the published releases (webapp
+  v0.0.2, webapp-bulma v0.0.3, authware v0.1.7), but development runs through a
+  gitignored `go.work` over the sibling checkouts in `~/Documents`, because the
+  framework is developed in tandem (see AGENTS.md "Workspace"). Media upload
+  should use the unreleased `webapp/blob` package (on webapp `master` after
+  v0.0.2, commit `1a9466f`) rather than hand-rolled file handling. Phase 5
+  re-reads `go doc github.com/the-maldridge/webapp/blob` and DESIGN §16 of the
+  webapp repo first. Findings 1–9 below were taken from v0.0.2 and still hold
+  at webapp `1a9466f`: the commits since v0.0.2 add `blob` and a configurable
+  CSRF cookie name, and `make all` passes both with and without the workspace.
+- **Branching.** `master` is the golden branch. Phase 0 was committed directly
+  to `master`, before this convention was written down. Later phases use
+  feature branches.
 - **`GET /` is public in Phase 0** so the acceptance test can render it without
   credentials. Phase 3 puts it behind the admin guard.
 

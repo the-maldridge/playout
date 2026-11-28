@@ -24,6 +24,50 @@ controller test run without it fails for reasons unrelated to your change.
 First dev run needs an admin:
 `PLAYOUT_BOOTSTRAP_IDENTITY=admin PLAYOUT_BOOTSTRAP_PASSWORD=... make run-controller`.
 
+## Branches
+
+`master` is the golden branch. Do feature work on a feature branch cut from
+`master`, named for the work (`phase1-proto`, `display-tokens`), and merge it
+back when the phase's definition of done passes. Don't commit feature work
+directly to `master`, and don't push or merge without being asked.
+
+## Workspace: framework developed in tandem
+
+The framework is developed alongside this application, and playout uses
+features that are on the framework's `master` but not yet released (notably
+the `webapp/blob` file upload and serving package). Work therefore happens in
+a **gitignored `go.work`** that resolves the framework from the owner's
+sibling checkouts:
+
+```
+go 1.27.1
+
+use (
+	.
+	../authware
+	../webapp
+	../webapp-bulma
+)
+```
+
+Create it with `go work init . ../webapp ../webapp-bulma ../authware` if it is
+missing. Consequences:
+
+- While `go.work` exists, `go.mod`'s `require` versions are overridden.
+  Builds and tests run against whatever those checkouts have checked out, so
+  look at their state (`git -C ../webapp log -1`) when something changes
+  unexpectedly.
+- **Never commit `go.work` or `go.work.sum`.** They name directories that exist
+  only on this machine. `.gitignore` covers both.
+- `GOWORK=off go build ./...` resolves the published releases instead. Once
+  playout uses an unreleased framework API, that build fails until the
+  framework is tagged. When it is, bump `go.mod` (`go get
+  github.com/the-maldridge/webapp@vX.Y.Z`) so a clone without the siblings
+  builds again.
+- If a framework change is needed, it is made and committed in the framework's
+  own repository, following that repository's `AGENTS.md`, not worked around
+  here. Ask before editing a sibling repository.
+
 ## Module graph
 
 One Go module, `github.com/the-maldridge/playout`.
@@ -36,8 +80,9 @@ One Go module, `github.com/the-maldridge/playout`.
 - `internal/controller/modules/*`: webapp modules (displays, media, playlists,
   control, ws).
 
-External: `github.com/the-maldridge/webapp` (published release; see `go.mod`),
-`github.com/the-maldridge/webapp-bulma` (theme), `github.com/coder/websocket`,
+External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authware`
+(local checkouts through `go.work`; see "Workspace" above),
+`github.com/the-maldridge/webapp-bulma` (theme, also local), `github.com/coder/websocket`,
 `github.com/crgimenes/glaze`. Anything else needs a reason written in `NOTES.md`.
 
 ## Task index
@@ -88,12 +133,11 @@ External: `github.com/the-maldridge/webapp` (published release; see `go.mod`),
   templates.
 - Don't guess webapp or glaze APIs: `go doc` and the source win over
   `DESIGN.md`. Record differences in `NOTES.md`.
-- Don't add a `go.work` pointing at sibling checkouts. It would test against
-  unreleased framework code.
-- Don't push or tag unless asked.
+- Don't commit `go.work` or `go.work.sum`.
+- Don't push, tag, or merge unless asked.
 
 ## Definition of done (each phase)
 
 `gofmt -l .` prints nothing; `make vet`, `make test`, and `make player-nocgo`
 pass. Append a `## Phase log` entry to `NOTES.md` (built, verified,
-deviations). Commit as `phaseN: <summary>`.
+deviations). Commit on the phase's feature branch as `phaseN: <summary>`.
