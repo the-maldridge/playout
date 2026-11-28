@@ -1,0 +1,63 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}{{ group.Name }} · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/groups/">Groups</a></li>
+    <li class="is-active"><a href="#" aria-current="page">{{ group.Name }}</a></li>
+  </ul>
+</nav>
+
+<h1 class="title">Edit group</h1>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not saved.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="columns"><div class="column is-half">
+<form method="post" action="{{ action }}" class="block">
+  {{ csrfInput }}
+  <div class="field">
+    <label class="label" for="name">Name</label>
+    <div class="control">
+      <input class="input" id="name" name="name" type="text" value="{{ name }}" required maxlength="255">
+    </div>
+    <p class="help">Renaming keeps whatever the group is currently showing.</p>
+  </div>
+  <div class="field is-grouped">
+    <div class="control"><button class="button is-primary" type="submit">Save</button></div>
+    <div class="control"><a class="button is-light" href="/groups/">Cancel</a></div>
+  </div>
+</form>
+</div></div>
+
+<h2 class="subtitle">Displays in this group</h2>
+{% if members %}
+<ul class="block">
+  {% for d in members %}
+  <li><a href="/displays/{{ d.ID }}/edit"><code>{{ d.ID }}</code></a> {{ d.Name }}</li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="block has-text-grey">None.</p>
+{% endif %}
+
+<hr>
+<h2 class="subtitle">Delete group</h2>
+{% if members %}
+<p class="block">Remove its displays from it first (from each display's edit page).</p>
+{% else %}
+<p class="block">Removes the group and anything set to show on it.</p>
+<form method="post" action="{{ delete }}">
+  {{ csrfInput }}
+  <button class="button is-danger" type="submit">Delete {{ group.Name }}</button>
+</form>
+{% endif %}
+{% endblock %}

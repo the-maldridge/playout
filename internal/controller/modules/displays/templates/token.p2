@@ -1,0 +1,31 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Token for {{ display.ID }} · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/displays/">Displays</a></li>
+    <li class="is-active"><a href="#" aria-current="page">{{ display.ID }}</a></li>
+  </ul>
+</nav>
+
+<h1 class="title">{% if created %}Display added{% else %}Token replaced{% endif %}</h1>
+
+<div class="notification is-warning is-light">
+  <p class="has-text-weight-bold">Copy this token now. It will not be shown again.</p>
+  <p>If it is lost, replace it from the display's edit page.</p>
+</div>
+
+<div class="field">
+  <label class="label" for="token">Token for <code>{{ display.ID }}</code></label>
+  <div class="control">
+    <input class="input is-family-monospace" id="token" type="text" value="{{ token }}" readonly>
+  </div>
+</div>
+
+<p class="block">Start the player on the display with:</p>
+<pre class="block">player -controller wss://<em>this-controller</em>/ws/display -id {{ display.ID }} -token {{ token }}</pre>
+
+<a class="button is-primary" href="/displays/">Done</a>
+{% endblock %}

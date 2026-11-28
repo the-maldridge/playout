@@ -1,0 +1,60 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Displays · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<div class="level">
+  <div class="level-left">
+    <h1 class="title level-item">Displays</h1>
+  </div>
+  <div class="level-right">
+    <a class="button is-primary level-item" href="/displays/new">Add display</a>
+  </div>
+</div>
+
+{% if displays %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead>
+    <tr>
+      <th>ID</th>
+      <th>Name</th>
+      <th>Groups</th>
+      <th>Enabled</th>
+      <th>Token</th>
+      <th>Last seen</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for d in displays %}
+    <tr>
+      <td><code>{{ d.ID }}</code></td>
+      <td>{{ d.Name }}</td>
+      <td>
+        {% if d.Groups %}
+        <div class="tags">
+          {% for g in d.Groups %}<a class="tag" href="/groups/{{ g.ID }}/edit">{{ g.Name }}</a>{% endfor %}
+        </div>
+        {% else %}<span class="has-text-grey">none</span>{% endif %}
+      </td>
+      <td>{% if d.Enabled %}<span class="tag is-success is-light">enabled</span>{% else %}<span class="tag is-warning is-light">disabled</span>{% endif %}</td>
+      <td>
+        {% if d.Token %}
+        <code>{{ d.Token.Prefix }}…</code>
+        {% if d.Token.LastUsedAt %}<br><span class="is-size-7 has-text-grey">used {{ d.Token.LastUsedAt|date:"2006-01-02 15:04" }}</span>{% endif %}
+        {% else %}<span class="has-text-danger">none</span>{% endif %}
+      </td>
+      <td>{% if d.LastSeen %}{{ d.LastSeen|date:"2006-01-02 15:04:05" }}{% else %}<span class="has-text-grey">never</span>{% endif %}</td>
+      <td class="has-text-right"><a class="button is-small" href="/displays/{{ d.ID }}/edit">Edit</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">
+  No displays yet. <a href="/displays/new">Add one</a> to get a token for its player.
+</div>
+{% endif %}
+{% endblock %}

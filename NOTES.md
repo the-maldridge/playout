@@ -48,8 +48,37 @@ deviations from the design, and a log per phase.
   #8's intent is "a display's state changes ⇒ the version rises". Playlist
   item add, update, move, and remove, a display's group change, and display
   create and delete also bump, in the same transaction. Renames do not.
-- **Column names avoid SQL keywords**: `Display.Group` is `display_group`,
-  `PlaylistItem.Position` is `sort_order`, and `Scope.Key` is `scope_key`
+- **Display groups are a table**, `display_groups` (model `Group`: ID plus a
+  unique, editable name; uniqueness ignores case). **Membership is
+  many-to-many** through `display_group_members` (display ID, group ID).
+  The admin ticks a display's groups as checkboxes, and groups have their
+  own pages under `/groups`. **Group scope keys are `group:<id>`**, not the
+  design's `group:<name>`, so renaming a group keeps its stored state. Only
+  the canonical decimal form is accepted (no sign, no leading zeros).
+  Deleting a group that still has displays is refused (`ErrInUse`). Deleting
+  an empty group also removes its scope. Phase 3 originally shipped
+  free-text slugs; the versioned migration `2026-11-27-01-group-table`
+  (`models.Migrations`) drops the old `display_group` column and any
+  name-keyed group scopes from databases created before the change.
+  Migration `2026-11-27-02-group-membership` copies the interim
+  single-group `displays.group_id` column into memberships and drops it.
+  (Display groups are unrelated to auth groups, which are permission
+  grants.)
+- **Overlapping groups: most recent action wins.** The design's precedence
+  (display > group > all) assumed one group per display. Each `Scope` row
+  now carries `SetVersion`, the global state version assigned by the
+  `SetScope` that wrote it. Among the scopes of a display's groups, the
+  highest `SetVersion` wins. The version counter is used instead of
+  `UpdatedAt` because it is strictly increasing within the transaction
+  and can't tie or move backwards with the clock. The outer order is
+  unchanged: a display scope beats every group, and any group scope beats
+  `all`. Clearing the winning group's scope falls back to the next most
+  recent group, not to `all`. Joining or leaving a group bumps the
+  version; re-saving the same set does not. Rows from before `SetVersion`
+  existed default to 0; ties break deterministically by scope key.
+- **Column names avoid SQL keywords**: `PlaylistItem.Position` is
+  `sort_order`, `Scope.Key` is `scope_key`, and the group table is
+  `display_groups`
   (webapp db docs: Postgres reserves words SQLite accepts).
 - **Edits that would make an active scope unplayable are refused**
   (`ErrInUse`): deleting a playing playlist, removing the last item of one,
@@ -58,6 +87,28 @@ deviations from the design, and a log per phase.
   scope still cannot be built.
 - **The service depends on gorm only**, not on webapp. Its tests open SQLite
   through `webapp/db` so the pragmas match production.
+- **Display credentials** use the framework's own tokens (finding 6), not a
+  `DisplayToken` model. Each display is identity `display-<id>` with group
+  `DISPLAYS:PLAY` and one never-expiring token named `player`.
+  - Disabling revokes the group (the token then gets 403).
+  - Deleting revokes the tokens and the group (401).
+  - There is an extra **Replace token** action, since a token is shown only
+    once and may be lost.
+  - No `Account` row is created; tokens and groups key off the identity.
+- **`displays.DisplayID(r)` requires `Via == ViaToken` and the `display-`
+  prefix**, because `CORE:ADMIN` satisfies every guard, `DISPLAYS:PLAY`
+  included. Without this, an administrator's session would pass the display
+  guard.
+- **A `state` module** (required) builds the single `*service.Service`.
+  Feature modules depend on it and fetch it with `state.From(scope)`.
+  Modules are supplied through `webapp.WithModule` in `WebOptions`, not the
+  global registry. Each module embeds its own templates under its own
+  namespace (`@displays/...`), rather than one shared
+  `internal/controller/templates` directory, which keeps only app-level pages.
+- **`GET /` for an anonymous visitor redirects to `/login`.** Other admin
+  pages answer 401 with the theme's page and its sign-in button (the
+  framework's denial renderer). For signed-in users, `/` requires
+  `CORE:ADMIN`.
 - **`GET /` is public in Phase 0** so the acceptance test can render it without
   credentials. Phase 3 puts it behind the admin guard.
 
@@ -311,19 +362,22 @@ Built:
   - Scopes: `SetScope`, `ClearScope`, `GetScope`, `ListScopes`, `Targets`
     (displays to push to after a scope change), `Effective`, and
     `StateVersion`.
-  - Displays: create, get, list, update, delete, touch, and `Groups`.
+  - Displays: create, get, list, update, delete, and touch. Group CRUD was
+    added in the Phase 3 amendment.
   - Assets: create, finish (with dedupe), fail, get, get by sha, list,
     list by status, and delete with an in-use check.
   - Playlists: create, rename, delete, list, get with items and assets, and
     add, update, remove, and move items.
   - `Meta.StateVersion` is incremented in the same transaction as each
     state-changing write.
-  - Display IDs and group names are normalized: trimmed, lower-cased, and
+  - Display IDs (and, until the Phase 3 amendment, group names) are
+    normalized: trimmed, lower-cased, and
     matching `[a-z0-9][a-z0-9-]{0,62}`.
 
 Verified (13 tests, 83% coverage, a temporary SQLite database through
 `webapp/db`):
 - Display beats group, group beats all, and all beats the built-in blank.
+  (Amended in Phase 3: among several groups, the most recently set wins.)
   Each clear falls back exactly one level.
 - The pushed `Version` always equals the global counter and never
   decreases. It rises when clearing hands control to an older, wider scope.
@@ -343,3 +397,102 @@ Verified (13 tests, 83% coverage, a temporary SQLite database through
 
 Deviations: numeric asset key; the wider set of version-bumping writes;
 SQL-keyword-free column names (see Deviations above).
+
+### Phase 3: admin auth, displays, tokens
+
+Built:
+- First admin: the `PLAYOUT_BOOTSTRAP_*` seed from Phase 0. Login and logout
+  use the framework's handlers.
+- `/` requires `CORE:ADMIN`.
+- `state` module and `displays` module:
+  - list, with token prefix and last use;
+  - create, which shows the token once with `Cache-Control: no-store`;
+  - edit name, group, and enabled;
+  - replace token;
+  - delete, which revokes credentials before removing the row.
+- Guarded `GET /api/whoami`, answering `{"display_id": ...}`.
+- Bulma templates with no inline script or style.
+
+Verified (`internal/controller/*_test.go`, through webapptest with real
+sessions and real bearer tokens on a cookie-less request path):
+- Anonymous requests get 401 on admin pages, and anonymous `/` is a 303 to
+  `/login`. A signed-in non-admin gets 403.
+- The bootstrap account signs in through the real login form and reaches
+  `/displays/`. Bootstrap is idempotent.
+- The admin creates a display, and its token authenticates `whoami` as the
+  normalized ID. The same token gets 403 on `/`, `/displays/`, and
+  `/displays/new`. The admin's session gets 403 on `whoami`.
+- Disable: 403. Re-enable: 200. Replace: the old token gets 401 and the new
+  one 200. Delete: 401, and the edit page is 404. Recreating the ID issues a
+  working token while pre-delete tokens stay dead.
+- Neither the list nor the edit page shows the full token.
+- All four display POST forms without CSRF get 403 with no effect.
+- Validation failures re-render with 422 and the reason, and show no token.
+- Mutation checks: dropping the `ViaToken` and prefix checks fails the
+  admin-session-whoami assertion. Not revoking on disable fails the
+  disabled-whoami assertion.
+- Manual run of `bin/controller`:
+  - anonymous `/` gives 303 to `/login`;
+  - login works;
+  - adding a display through the form shows the token;
+  - `curl -H "Authorization: Bearer ..." /api/whoami` returns
+    `{"display_id":"lobby-1"}`;
+  - the token on `/displays/` gets 403;
+  - the list shows only the token prefix;
+  - the log has no errors.
+- `make all` passes, and so does `GOWORK=off go test ./...`.
+
+Amendment (owner's request): display groups became a typed table chosen
+from a dropdown.
+- Built:
+  - the `Group` model, with `Display.GroupID` and scope keys `group:<id>`;
+  - service group CRUD (case-insensitive unique names; delete refused
+    while the group has displays) and a group-existence check in
+    `SetScope`;
+  - `/groups` list/create and edit/rename/delete pages (nav entry
+    "Groups");
+  - a dropdown on the display form, with group names on the display list;
+  - the versioned migration described in Deviations.
+- Verified:
+  - service: renaming keeps the scope; case-insensitive duplicates are
+    refused; delete is refused while in use; an empty delete removes the
+    scope and bumps the version; an unknown group in `SetScope` gives
+    `ErrNotFound`; non-canonical `group:` keys are rejected; regroup,
+    ungroup, and regroup again each bump the version, while renames don't.
+  - UI: the dropdown lists groups with "No group" preselected; the edit
+    page preselects the display's group; the list names it; duplicates and
+    in-use deletes re-render with 422; deleted or malformed IDs give
+    404/400; all group forms require CSRF; anonymous gets 401.
+  - Migration: a unit test builds the old schema and upgrades it.
+  - Migration on a copy of the owner's live `./data` database (the
+    original was not touched):
+    - without the migration, adding a display failed with
+      `NOT NULL constraint failed: displays.display_group`;
+    - with it, the old column and index are gone, the existing display
+      survives, the name-keyed scope is removed, and adding a group and a
+      display works.
+- `make all` passes, and so does `GOWORK=off go test ./...`.
+
+Second amendment (owner's request): display ↔ group is many-to-many, and
+for overlapping groups the most recent action wins.
+- Built:
+  - the `GroupMember` join table and `Scope.SetVersion`;
+  - `winner()` resolution in `Effective`;
+  - `Targets` for a group, found through memberships;
+  - service methods `DisplayGroupIDs`, `Memberships`, and `GroupMembers`;
+  - checkboxes on the display form and several group tags on the list;
+  - migration 02.
+- Verified:
+  - service: a shared display follows whichever of its groups was set
+    last, including when the wall clock goes backwards; a display override
+    still wins; clearing the winning group falls back to the other group;
+    `Targets` of each group includes the shared display; leaving a group
+    bumps the version and re-saving the same set does not; duplicate IDs
+    collapse; an unknown ID refuses the whole create; the tie-break is
+    independent of order.
+  - UI: two groups checked on create; unchecking one leaves only that
+    group, as both the form and the group page show.
+  - Migration: a unit test upgrades from `group_id`. On a copy of the
+    owner's live `./data`, `test-1`'s Lobby membership carried over, a
+    display joined two groups, and the log had no errors.
+- `make all` passes, and so does `GOWORK=off go test ./...`.

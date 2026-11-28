@@ -125,9 +125,14 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 - **Playlist `EpochMS` is stored with the scope** when triggered and is never
   recomputed on read.
 - **Never reload the shell to switch modes**, except full-navigation takeover.
-- **Admin routes guard on `auth.CoreAdmin()`.** Display routes guard on the
-  displays module's `DISPLAYS:PLAY` and derive the display ID from the
-  authenticated identity (`display-<slug>`), never from a parameter.
+- **Admin routes guard on `auth.CoreAdmin()`.** Display routes guard on
+  `displays.PermPlay` (`DISPLAYS:PLAY`) **and** call
+  `displays.DisplayID(authSvc, r)`, which requires a bearer token and the
+  `display-` identity prefix. The guard alone admits administrators, because
+  `CORE:ADMIN` satisfies everything. The display ID always comes from the
+  authenticated identity, never from a parameter.
+- Every feature module depends on the `state` module and gets the one
+  `*service.Service` through `state.From(scope)`.
 - Identities are trimmed and lower-cased. Display IDs are stored lower case.
 - Never disable CSRF. Forms render `{{ csrfInput }}`.
 - Logic with no HTTP (service, hub, media) stays framework-free and

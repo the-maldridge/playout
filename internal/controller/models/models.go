@@ -16,11 +16,8 @@ const (
 type Display struct {
 	// ID is the display's slug, lower case, and the suffix of its
 	// authentication identity.
-	ID   string `gorm:"primaryKey;size:63"`
-	Name string `gorm:"size:255;not null"`
-	// Group is the display's group name, empty for none. The column is
-	// not called "group", which is a reserved word.
-	Group     string `gorm:"column:display_group;size:63;not null;index"`
+	ID        string `gorm:"primaryKey;size:63"`
+	Name      string `gorm:"size:255;not null"`
 	Enabled   bool   `gorm:"not null"`
 	LastSeen  *time.Time
 	CreatedAt time.Time
@@ -29,6 +26,29 @@ type Display struct {
 
 // TableName pins the table name.
 func (Display) TableName() string { return "displays" }
+
+// Group is a named set of displays that can be controlled together. A
+// display may be in any number of groups (see GroupMember). Its scope key is
+// "group:<id>", so renaming a group keeps its stored state.
+type Group struct {
+	ID        uint   `gorm:"primaryKey"`
+	Name      string `gorm:"size:255;not null;uniqueIndex"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName pins the table name. "groups" is a reserved word in some SQL
+// dialects, so the table is named for what it holds.
+func (Group) TableName() string { return "display_groups" }
+
+// GroupMember puts a display in a group.
+type GroupMember struct {
+	DisplayID string `gorm:"primaryKey;size:63"`
+	GroupID   uint   `gorm:"primaryKey;index"`
+}
+
+// TableName pins the table name.
+func (GroupMember) TableName() string { return "display_group_members" }
 
 // Asset is an uploaded image or video.
 //
@@ -86,7 +106,7 @@ type PlaylistItem struct {
 func (PlaylistItem) TableName() string { return "playlist_items" }
 
 // Scope is the desired state stored for one scope key: "all",
-// "group:<name>", or "display:<id>". A missing row means the scope is not set.
+// "group:<group id>", or "display:<display id>". A missing row means the scope is not set.
 type Scope struct {
 	Key          string `gorm:"column:scope_key;primaryKey;size:80"`
 	Mode         string `gorm:"size:16;not null"`
@@ -96,7 +116,12 @@ type Scope struct {
 	PageNavigate bool   `gorm:"not null"`
 	BlankAssetID *uint  `gorm:"index"`
 	FadeMS       int    `gorm:"not null"`
-	UpdatedAt    time.Time
+	// SetVersion is the global state version this scope was last set at.
+	// When a display is in several groups with scopes set, the scope with
+	// the highest SetVersion (the most recent action) wins. The counter is
+	// used rather than a timestamp because it cannot tie or go backwards.
+	SetVersion int64 `gorm:"not null;default:0"`
+	UpdatedAt  time.Time
 }
 
 // TableName pins the table name.
@@ -122,7 +147,9 @@ func (Meta) TableName() string { return "meta" }
 func All() []any {
 	return []any{
 		&Meta{},
+		&Group{},
 		&Display{},
+		&GroupMember{},
 		&Asset{},
 		&Playlist{},
 		&PlaylistItem{},

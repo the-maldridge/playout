@@ -1,0 +1,111 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}{% if existed %}Edit {{ display.ID }}{% else %}Add display{% endif %} · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/displays/">Displays</a></li>
+    <li class="is-active"><a href="#" aria-current="page">{% if existed %}{{ display.ID }}{% else %}New{% endif %}</a></li>
+  </ul>
+</nav>
+
+<h1 class="title">{% if existed %}Edit display{% else %}Add display{% endif %}</h1>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not saved.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="columns"><div class="column is-half">
+<form method="post" action="{{ action }}" class="block">
+  {{ csrfInput }}
+
+  <div class="field">
+    <label class="label" for="id">ID</label>
+    <div class="control">
+      {% if existed %}
+      <input class="input" id="id" type="text" value="{{ display.ID }}" readonly>
+      <input type="hidden" name="id" value="{{ display.ID }}">
+      {% else %}
+      <input class="input" id="id" name="id" type="text" value="{{ display.ID }}" required
+             maxlength="63" pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*" placeholder="lobby-east" autofocus>
+      {% endif %}
+    </div>
+    <p class="help">Lower-case letters, digits, and hyphens. The player is started with this ID. It cannot be changed later.</p>
+  </div>
+
+  <div class="field">
+    <label class="label" for="name">Name</label>
+    <div class="control">
+      <input class="input" id="name" name="name" type="text" value="{{ display.Name }}" required maxlength="255" placeholder="Lobby, east wall">
+    </div>
+  </div>
+
+  <fieldset class="field">
+    <legend class="label">Groups</legend>
+    {% if groups %}
+    <div class="control">
+      {% for g in groups %}
+      <label class="checkbox mr-4">
+        <input type="checkbox" name="group_ids" value="{{ g.ID }}"{% if g.Checked %} checked{% endif %}>
+        {{ g.Name }}
+      </label>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="has-text-grey">No groups exist yet.</p>
+    {% endif %}
+    <p class="help">
+      Displays in a group can be controlled together. A display in several groups shows
+      whatever was most recently sent to any of them. <a href="/groups/">Manage groups</a>.
+    </p>
+  </fieldset>
+
+  <div class="field">
+    <div class="control">
+      <label class="checkbox">
+        <input type="checkbox" name="enabled" value="true"{% if display.Enabled %} checked{% endif %}>
+        Enabled
+      </label>
+    </div>
+    <p class="help">A disabled display's token stops working until it is enabled again.</p>
+  </div>
+
+  <div class="field is-grouped">
+    <div class="control">
+      <button class="button is-primary" type="submit">{% if existed %}Save{% else %}Add display and show token{% endif %}</button>
+    </div>
+    <div class="control">
+      <a class="button is-light" href="/displays/">Cancel</a>
+    </div>
+  </div>
+</form>
+</div></div>
+
+{% if existed %}
+<hr>
+<div class="columns">
+  <div class="column">
+    <h2 class="subtitle">Replace token</h2>
+    <p class="block">Issues a new token and revokes the old one. The player stops working until it is restarted with the new token.</p>
+    <form method="post" action="/displays/{{ display.ID }}/token">
+      {{ csrfInput }}
+      <button class="button is-warning" type="submit">Replace token</button>
+    </form>
+  </div>
+  <div class="column">
+    <h2 class="subtitle">Delete display</h2>
+    <p class="block">Revokes its token and removes it. This cannot be undone.</p>
+    <form method="post" action="/displays/{{ display.ID }}/delete">
+      {{ csrfInput }}
+      <button class="button is-danger" type="submit">Delete {{ display.ID }}</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

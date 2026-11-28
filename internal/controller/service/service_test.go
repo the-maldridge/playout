@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,10 +21,11 @@ import (
 // fixture is a service over a fresh SQLite database opened through the
 // framework's db package, so pragmas (foreign keys, WAL) match production.
 type fixture struct {
-	t   *testing.T
-	svc *Service
-	ctx context.Context
-	now time.Time
+	t      *testing.T
+	svc    *Service
+	ctx    context.Context
+	now    time.Time
+	groups map[string]uint
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -37,7 +39,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	f := &fixture{t: t, ctx: context.Background(), now: time.UnixMilli(1_700_000_000_000)}
+	f := &fixture{t: t, ctx: context.Background(), now: time.UnixMilli(1_700_000_000_000), groups: map[string]uint{}}
 	f.svc, err = New(f.ctx, d.DB,
 		WithClock(func() time.Time { return f.now }),
 		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
@@ -54,9 +56,41 @@ func (f *fixture) must(err error) {
 	}
 }
 
-func (f *fixture) display(id, group string) {
+// group returns the ID of the named group, creating it on first use. The
+// empty name is "no group", ID 0.
+func (f *fixture) group(name string) uint {
 	f.t.Helper()
-	_, err := f.svc.CreateDisplay(f.ctx, id, DisplayInput{Name: id, Group: group, Enabled: true})
+	if name == "" {
+		return 0
+	}
+	if id, ok := f.groups[name]; ok {
+		return id
+	}
+	g, err := f.svc.CreateGroup(f.ctx, name)
+	f.must(err)
+	f.groups[name] = g.ID
+	return g.ID
+}
+
+// groupIDs maps group names to IDs, creating groups as needed and skipping
+// "" (no group).
+func (f *fixture) groupIDs(names ...string) []uint {
+	var ids []uint
+	for _, n := range names {
+		if n != "" {
+			ids = append(ids, f.group(n))
+		}
+	}
+	return ids
+}
+
+// gscope is the scope key of a named group.
+func (f *fixture) gscope(name string) string { return GroupScope(f.group(name)) }
+
+// display creates a display in the named groups ("" means none).
+func (f *fixture) display(id string, groups ...string) {
+	f.t.Helper()
+	_, err := f.svc.CreateDisplay(f.ctx, id, DisplayInput{Name: id, GroupIDs: f.groupIDs(groups...), Enabled: true})
 	f.must(err)
 }
 
@@ -130,7 +164,7 @@ func TestPrecedence(t *testing.T) {
 	}
 
 	f.set(ScopeAll, page("https://all.example/"))
-	f.set(GroupScope("lobby"), page("https://lobby.example/"))
+	f.set(f.gscope("lobby"), page("https://lobby.example/"))
 	f.set(DisplayScope("lobby-1"), page("https://lobby-1.example/"))
 
 	cases := map[string]string{
@@ -151,7 +185,7 @@ func TestPrecedence(t *testing.T) {
 		want  string
 	}{
 		{DisplayScope("lobby-1"), "https://lobby.example/"},
-		{GroupScope("lobby"), "https://all.example/"},
+		{f.gscope("lobby"), "https://all.example/"},
 		{ScopeAll, proto.ModeBlank},
 	}
 	for _, s := range steps {
@@ -187,7 +221,7 @@ func TestVersionIsGlobalAndMonotonic(t *testing.T) {
 
 	vAll := f.set(ScopeAll, page("https://all.example/"))
 	check("set all")
-	f.set(GroupScope("g"), page("https://g.example/"))
+	f.set(f.gscope("g"), page("https://g.example/"))
 	check("set group")
 	vDisp := f.set(DisplayScope("a"), page("https://a.example/"))
 	check("set display")
@@ -199,7 +233,7 @@ func TestVersionIsGlobalAndMonotonic(t *testing.T) {
 	// earlier (lower per-scope history), but the pushed version still rises.
 	before := last
 	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, DisplayScope("a")); return err }())
-	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, GroupScope("g")); return err }())
+	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, f.gscope("g")); return err }())
 	check("clear back to all")
 	if last <= before {
 		t.Errorf("clearing did not raise the version: %d -> %d", before, last)
@@ -373,6 +407,7 @@ func TestEditsThatChangeStateBumpVersion(t *testing.T) {
 	detail, err := f.svc.GetPlaylist(f.ctx, pid)
 	f.must(err)
 	first := detail.Items[0].ID
+	h := f.group("h")
 
 	edits := []struct {
 		name string
@@ -383,7 +418,15 @@ func TestEditsThatChangeStateBumpVersion(t *testing.T) {
 		{"move item", func() error { return f.svc.MoveItem(f.ctx, first, +1) }},
 		{"remove item", func() error { return f.svc.RemoveItem(f.ctx, first) }},
 		{"regroup display", func() error {
-			_, err := f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "a", Group: "h", Enabled: true})
+			_, err := f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "a", GroupIDs: []uint{h}, Enabled: true})
+			return err
+		}},
+		{"ungroup display", func() error {
+			_, err := f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "a", Enabled: true})
+			return err
+		}},
+		{"regroup again", func() error {
+			_, err := f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "a", GroupIDs: []uint{h}, Enabled: true})
 			return err
 		}},
 	}
@@ -398,8 +441,9 @@ func TestEditsThatChangeStateBumpVersion(t *testing.T) {
 	// Renaming does not change any state.
 	before := f.effective("a").Version
 	f.must(f.svc.RenamePlaylist(f.ctx, pid, "renamed"))
-	_, err = f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "new name", Group: "h", Enabled: true})
+	_, err = f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "new name", GroupIDs: []uint{h}, Enabled: true})
 	f.must(err)
+	f.must(f.svc.RenameGroup(f.ctx, h, "h renamed"))
 	if after := f.effective("a").Version; after != before {
 		t.Errorf("rename bumped version %d -> %d", before, after)
 	}
@@ -522,10 +566,20 @@ func TestEffectiveDegradesToBlack(t *testing.T) {
 
 func TestDisplays(t *testing.T) {
 	f := newFixture(t)
-	d, err := f.svc.CreateDisplay(f.ctx, "  Lobby-East ", DisplayInput{Name: " East ", Group: " Lobby ", Enabled: true})
+	lobby := f.group("Lobby")
+	d, err := f.svc.CreateDisplay(f.ctx, "  Lobby-East ", DisplayInput{Name: " East ", GroupIDs: []uint{lobby, lobby}, Enabled: true})
 	f.must(err)
-	if d.ID != "lobby-east" || d.Group != "lobby" || d.Name != "East" {
+	if d.ID != "lobby-east" || d.Name != "East" {
 		t.Errorf("not normalized: %+v", d)
+	}
+	if ids, err := f.svc.DisplayGroupIDs(f.ctx, "lobby-east"); err != nil || len(ids) != 1 || ids[0] != lobby {
+		t.Errorf("duplicate group IDs not collapsed: %v %v", ids, err)
+	}
+	if _, err := f.svc.CreateDisplay(f.ctx, "orphan", DisplayInput{Name: "x", GroupIDs: []uint{lobby, 4242}}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown group: %v, want ErrInvalid", err)
+	}
+	if _, err := f.svc.GetDisplay(f.ctx, "orphan"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a refused create left a display behind: %v", err)
 	}
 	if _, err := f.svc.CreateDisplay(f.ctx, "LOBBY-EAST", DisplayInput{Name: "dup"}); !errors.Is(err, ErrExists) {
 		t.Errorf("duplicate id: %v", err)
@@ -541,10 +595,11 @@ func TestDisplays(t *testing.T) {
 	f.display("cafe-1", "cafe")
 	f.display("nogroup", "")
 
-	groups, err := f.svc.Groups(f.ctx)
+	groups, err := f.svc.ListGroups(f.ctx)
 	f.must(err)
-	if len(groups) != 2 || groups[0] != "cafe" || groups[1] != "lobby" {
-		t.Errorf("groups %v", groups)
+	if len(groups) != 2 || groups[0].Name != "cafe" || groups[1].Name != "Lobby" ||
+		groups[0].Displays != 1 || groups[1].Displays != 1 {
+		t.Errorf("groups %+v", groups)
 	}
 
 	targets := func(key string) []string {
@@ -555,7 +610,7 @@ func TestDisplays(t *testing.T) {
 	if got := targets(ScopeAll); len(got) != 3 {
 		t.Errorf("all targets %v", got)
 	}
-	if got := targets(GroupScope("lobby")); len(got) != 1 || got[0] != "lobby-east" {
+	if got := targets(f.gscope("Lobby")); len(got) != 1 || got[0] != "lobby-east" {
 		t.Errorf("group targets %v", got)
 	}
 	if got := targets(DisplayScope("cafe-1")); len(got) != 1 || got[0] != "cafe-1" {
@@ -627,15 +682,182 @@ func TestAssetLifecycle(t *testing.T) {
 	}
 }
 
+func TestGroups(t *testing.T) {
+	f := newFixture(t)
+	lobby := f.group("Lobby")
+	f.display("a", "Lobby")
+
+	// Names are unique ignoring case, and must be non-empty.
+	if _, err := f.svc.CreateGroup(f.ctx, " lobby "); !errors.Is(err, ErrExists) {
+		t.Errorf("case-insensitive duplicate: %v, want ErrExists", err)
+	}
+	if _, err := f.svc.CreateGroup(f.ctx, "  "); !errors.Is(err, ErrInvalid) {
+		t.Errorf("blank name: %v, want ErrInvalid", err)
+	}
+	cafe := f.group("Cafe")
+	if err := f.svc.RenameGroup(f.ctx, cafe, "LOBBY"); !errors.Is(err, ErrExists) {
+		t.Errorf("rename onto another group's name: %v, want ErrExists", err)
+	}
+	f.must(f.svc.RenameGroup(f.ctx, lobby, "lobby")) // own name, new case: fine
+
+	// Renaming keeps the group's scope: keys use the ID, not the name.
+	f.set(GroupScope(lobby), page("https://lobby.example/"))
+	f.must(f.svc.RenameGroup(f.ctx, lobby, "Front lobby"))
+	if got := pageOf(f.effective("a")); got != "https://lobby.example/" {
+		t.Errorf("after rename: %s", got)
+	}
+
+	// A scope for a group that does not exist is refused.
+	if _, err := f.svc.SetScope(f.ctx, GroupScope(4242), page("https://x.example/")); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown group scope: %v, want ErrNotFound", err)
+	}
+
+	// A group with displays cannot be deleted; an empty one can, and its
+	// scope goes with it.
+	if err := f.svc.DeleteGroup(f.ctx, lobby); !errors.Is(err, ErrInUse) {
+		t.Errorf("delete non-empty group: %v, want ErrInUse", err)
+	}
+	_, err := f.svc.UpdateDisplay(f.ctx, "a", DisplayInput{Name: "a", Enabled: true})
+	f.must(err)
+	before := f.effective("a").Version
+	f.must(f.svc.DeleteGroup(f.ctx, lobby))
+	if _, err := f.svc.GetScope(f.ctx, GroupScope(lobby)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("group scope survived group delete: %v", err)
+	}
+	if after := f.effective("a").Version; after <= before {
+		t.Errorf("deleting a group with a scope did not bump: %d -> %d", before, after)
+	}
+	if err := f.svc.DeleteGroup(f.ctx, lobby); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second delete: %v", err)
+	}
+	if _, err := f.svc.GetGroup(f.ctx, lobby); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted group still found: %v", err)
+	}
+}
+
+func TestOverlappingGroupsMostRecentWins(t *testing.T) {
+	f := newFixture(t)
+	// "both" is in lobby and east; the others are in one each.
+	f.display("both", "lobby", "east")
+	f.display("lobby-only", "lobby")
+	f.display("east-only", "east")
+	f.set(ScopeAll, page("https://all.example/"))
+
+	want := func(step string, expect map[string]string) {
+		t.Helper()
+		for id, url := range expect {
+			if got := pageOf(f.effective(id)); got != url {
+				t.Errorf("%s: %s shows %s, want %s", step, id, got, url)
+			}
+		}
+	}
+
+	f.set(f.gscope("lobby"), page("https://lobby.example/"))
+	f.set(f.gscope("east"), page("https://east.example/"))
+	want("east set last", map[string]string{
+		"both":       "https://east.example/",
+		"lobby-only": "https://lobby.example/",
+		"east-only":  "https://east.example/",
+	})
+
+	// Acting on lobby again makes it the most recent for the shared display,
+	// even though east's scope still exists.
+	f.set(f.gscope("lobby"), page("https://lobby-2.example/"))
+	want("lobby set again", map[string]string{
+		"both":       "https://lobby-2.example/",
+		"lobby-only": "https://lobby-2.example/",
+		"east-only":  "https://east.example/",
+	})
+
+	// The clock is irrelevant: the order is the version counter's.
+	f.now = f.now.Add(-24 * time.Hour)
+	f.set(f.gscope("east"), page("https://east-2.example/"))
+	want("east set with an earlier wall clock", map[string]string{"both": "https://east-2.example/"})
+
+	// A display override still beats every group.
+	f.set(DisplayScope("both"), page("https://both.example/"))
+	want("display override", map[string]string{"both": "https://both.example/"})
+	_, _, err := f.svc.ClearScope(f.ctx, DisplayScope("both"))
+	f.must(err)
+
+	// Clearing the winning group falls back to the other group, not to all.
+	_, _, err = f.svc.ClearScope(f.ctx, f.gscope("east"))
+	f.must(err)
+	want("east cleared", map[string]string{
+		"both":      "https://lobby-2.example/",
+		"east-only": "https://all.example/",
+	})
+
+	// Membership is many-to-many: Targets for each group includes the
+	// shared display.
+	for _, g := range []string{"lobby", "east"} {
+		ids, err := f.svc.Targets(f.ctx, f.gscope(g))
+		f.must(err)
+		if !slices.Contains(ids, "both") || len(ids) != 2 {
+			t.Errorf("targets of %s = %v", g, ids)
+		}
+	}
+
+	// Leaving a group changes the display's state and bumps the version.
+	before := f.effective("both").Version
+	_, err = f.svc.UpdateDisplay(f.ctx, "both", DisplayInput{Name: "both", GroupIDs: f.groupIDs("east"), Enabled: true})
+	f.must(err)
+	st := f.effective("both")
+	if pageOf(st) != "https://all.example/" || st.Version <= before {
+		t.Errorf("after leaving lobby: %s v%d (was v%d)", pageOf(st), st.Version, before)
+	}
+	// Re-saving the same groups (in another order) is not a change.
+	before = st.Version
+	_, err = f.svc.UpdateDisplay(f.ctx, "both", DisplayInput{Name: "both", GroupIDs: f.groupIDs("east", "east"), Enabled: true})
+	f.must(err)
+	if v := f.effective("both").Version; v != before {
+		t.Errorf("unchanged membership bumped the version %d -> %d", before, v)
+	}
+
+	// A group with members cannot be deleted, and deleting a display
+	// removes its memberships.
+	if err := f.svc.DeleteGroup(f.ctx, f.group("east")); !errors.Is(err, ErrInUse) {
+		t.Errorf("delete group with members: %v", err)
+	}
+	f.must(f.svc.DeleteDisplay(f.ctx, "both"))
+	f.must(f.svc.DeleteDisplay(f.ctx, "east-only"))
+	f.must(f.svc.DeleteGroup(f.ctx, f.group("east")))
+	m, err := f.svc.Memberships(f.ctx)
+	f.must(err)
+	if _, ok := m["both"]; ok || len(m) != 1 {
+		t.Errorf("memberships after deletes: %v", m)
+	}
+}
+
+func TestWinnerTieBreak(t *testing.T) {
+	// Rows from before SetVersion existed all carry 0; the choice must
+	// still be deterministic.
+	scopes := []models.Scope{{Key: "group:2"}, {Key: "group:10"}, {Key: ScopeAll}}
+	sc, ok := winner(scopes, "display:x")
+	if !ok || sc.Key != "group:2" {
+		t.Errorf("tie: %v %v", sc.Key, ok)
+	}
+	rev := []models.Scope{scopes[2], scopes[1], scopes[0]}
+	if sc2, _ := winner(rev, "display:x"); sc2.Key != sc.Key {
+		t.Errorf("tie break depends on order: %s vs %s", sc.Key, sc2.Key)
+	}
+	if sc, ok := winner([]models.Scope{{Key: ScopeAll}}, "display:x"); !ok || sc.Key != ScopeAll {
+		t.Errorf("all only: %v %v", sc.Key, ok)
+	}
+	if _, ok := winner(nil, "display:x"); ok {
+		t.Error("no scopes should have no winner")
+	}
+}
+
 func TestParseScopeKey(t *testing.T) {
-	good := map[string]ScopeKind{"all": KindAll, "group:lobby": KindGroup, "display:a-1": KindDisplay}
+	good := map[string]ScopeKind{"all": KindAll, "group:12": KindGroup, "display:a-1": KindDisplay}
 	for k, want := range good {
 		kind, _, err := ParseScopeKey(k)
 		if err != nil || kind != want {
 			t.Errorf("%s: %v %v", k, kind, err)
 		}
 	}
-	for _, k := range []string{"", "ALL", "group:", "group:Lobby", "display:", "display:a:b", "zone:x"} {
+	for _, k := range []string{"", "ALL", "group:", "group:lobby", "group:0", "group:012", "group:+1", "group:-1", "group:99999999999", "display:", "display:a:b", "zone:x"} {
 		if _, _, err := ParseScopeKey(k); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: %v, want ErrInvalid", k, err)
 		}

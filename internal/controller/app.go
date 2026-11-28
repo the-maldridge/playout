@@ -11,6 +11,8 @@ import (
 	"os"
 
 	"github.com/the-maldridge/playout/internal/controller/models"
+	"github.com/the-maldridge/playout/internal/controller/modules/displays"
+	"github.com/the-maldridge/playout/internal/controller/modules/state"
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
 	"github.com/the-maldridge/webapp/db"
@@ -51,6 +53,11 @@ func WebOptions(cfg Config) []webapp.Option {
 		webapp.WithTheme(ThemeName),
 		webapp.WithTemplates(TemplateNamespace, Templates()),
 		webapp.WithComponent(models.All()...),
+		webapp.WithDBOptions(db.WithMigrations(models.Migrations()...)),
+		webapp.WithModule(
+			state.Module(),
+			displays.Module(),
+		),
 	}
 }
 
@@ -136,9 +143,18 @@ func Routes(a *webapp.App) {
 	})
 }
 
+// home is the dashboard. An anonymous visitor is sent to sign in, since this
+// is the address an operator types; anyone else must be an administrator.
 func home(a *webapp.App) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	page := a.Guarded(auth.CoreAdmin(), func(w http.ResponseWriter, r *http.Request) {
 		a.View(w, r, "@playout/home.p2", webapp.Context{})
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.UserFrom(r); !ok {
+			a.SeeOther(w, r, "/login")
+			return
+		}
+		page(w, r)
 	}
 }
 

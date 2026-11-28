@@ -4,9 +4,8 @@
 
 {% block content %}
 <h1 class="title">{{ siteTitle }}</h1>
-{% if isAuthenticated %}
 <p class="subtitle">Signed in as {{ user.Identity }}.</p>
-{% else %}
-<p class="subtitle"><a href="/login">Sign in</a> to manage displays.</p>
-{% endif %}
+<div class="buttons">
+  <a class="button is-link" href="/displays/">Displays</a>
+</div>
 {% endblock %}

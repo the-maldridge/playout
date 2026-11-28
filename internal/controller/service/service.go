@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,7 +112,7 @@ func notFound(err error, what string) error {
 	return err
 }
 
-// slugRE is the shape of display IDs and group names: lower-case letters,
+// slugRE is the shape of display IDs: lower-case letters,
 // digits, and hyphens, starting with a letter or digit, at most 63
 // characters.
 var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -127,18 +128,6 @@ func NormalizeDisplayID(id string) (string, error) {
 	return id, nil
 }
 
-// NormalizeGroup trims and lower-cases a group name. Empty means no group.
-func NormalizeGroup(g string) (string, error) {
-	g = strings.ToLower(strings.TrimSpace(g))
-	if g == "" {
-		return "", nil
-	}
-	if !slugRE.MatchString(g) {
-		return "", invalid("group %q must be 1-63 lower-case letters, digits, or hyphens, starting with a letter or digit", g)
-	}
-	return g, nil
-}
-
 // Scope keys.
 const (
 	ScopeAll           = "all"
@@ -147,7 +136,9 @@ const (
 )
 
 // GroupScope returns the scope key for a group.
-func GroupScope(group string) string { return scopeGroupPrefix + group }
+func GroupScope(groupID uint) string {
+	return scopeGroupPrefix + strconv.FormatUint(uint64(groupID), 10)
+}
 
 // DisplayScope returns the scope key for a display.
 func DisplayScope(id string) string { return scopeDisplayPrefix + id }
@@ -162,15 +153,15 @@ const (
 	KindDisplay
 )
 
-// ParseScopeKey validates a scope key and returns its kind and the group
-// name or display ID it names (empty for "all").
+// ParseScopeKey validates a scope key and returns its kind and the group ID
+// (decimal) or display ID it names (empty for "all").
 func ParseScopeKey(key string) (ScopeKind, string, error) {
 	switch {
 	case key == ScopeAll:
 		return KindAll, "", nil
 	case strings.HasPrefix(key, scopeGroupPrefix):
 		g := strings.TrimPrefix(key, scopeGroupPrefix)
-		if g == "" || !slugRE.MatchString(g) {
+		if _, err := parseGroupID(g); err != nil {
 			return 0, "", invalid("scope %q names an invalid group", key)
 		}
 		return KindGroup, g, nil
@@ -183,4 +174,17 @@ func ParseScopeKey(key string) (ScopeKind, string, error) {
 	default:
 		return 0, "", invalid("unknown scope %q", key)
 	}
+}
+
+// parseGroupID reads the canonical decimal form of a group ID: no sign, no
+// leading zeros, not zero. One spelling per group keeps scope keys unique.
+func parseGroupID(s string) (uint, error) {
+	if s == "" || s[0] == '0' || s[0] == '+' {
+		return 0, invalid("group id %q", s)
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
+		return 0, invalid("group id %q", s)
+	}
+	return uint(n), nil
 }

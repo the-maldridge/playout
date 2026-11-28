@@ -50,13 +50,22 @@ func (s *Service) SetScope(ctx context.Context, key string, in ScopeInput) (int6
 
 	var version int64
 	err = s.tx(ctx, func(tx *gorm.DB) error {
-		if kind == KindDisplay {
+		switch kind {
+		case KindDisplay:
 			ok, err := displayExists(tx, name)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return fmt.Errorf("display %s: %w", name, ErrNotFound)
+			}
+		case KindGroup:
+			var n int64
+			if err := tx.Model(&models.Group{}).Where("id = ?", name).Count(&n).Error; err != nil {
+				return err
+			}
+			if n == 0 {
+				return fmt.Errorf("group %s: %w", name, ErrNotFound)
 			}
 		}
 
@@ -93,12 +102,14 @@ func (s *Service) SetScope(ctx context.Context, key string, in ScopeInput) (int6
 			return invalid("unknown mode %q", in.Mode)
 		}
 
-		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
+		var err error
+		if version, err = bump(tx); err != nil {
 			return err
 		}
-		var err error
-		version, err = bump(tx)
-		return err
+		// The scope remembers when it was set, in the global version's
+		// terms, so overlapping groups resolve to the most recent action.
+		row.SetVersion = version
+		return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
 	})
 	return version, err
 }
@@ -182,7 +193,7 @@ func (s *Service) Targets(ctx context.Context, key string) ([]string, error) {
 	q := s.db.WithContext(ctx).Model(&models.Display{}).Order("id")
 	switch kind {
 	case KindGroup:
-		q = q.Where("display_group = ?", name)
+		q = q.Where("id IN (?)", s.db.Model(&models.GroupMember{}).Select("display_id").Where("group_id = ?", name))
 	case KindDisplay:
 		q = q.Where("id = ?", name)
 	}
@@ -196,9 +207,16 @@ func BuiltinBlank(version int64) proto.State {
 	return proto.State{Version: version, Mode: proto.ModeBlank, FadeMS: proto.DefaultFadeMS}
 }
 
-// Effective resolves what a display should show: its display scope if set,
-// else its group's scope, else the all scope, else the built-in blank. The
-// Version is the current global state version.
+// Effective resolves what a display should show:
+//
+//  1. its display scope, if set;
+//  2. else, of the scopes set on the groups it belongs to, the one set most
+//     recently (highest SetVersion), so overlapping groups are
+//     most-recent-action-wins;
+//  3. else the all scope;
+//  4. else the built-in blank.
+//
+// The Version is the current global state version.
 func (s *Service) Effective(ctx context.Context, displayID string) (proto.State, error) {
 	var st proto.State
 	err := s.tx(ctx, func(tx *gorm.DB) error {
@@ -206,11 +224,14 @@ func (s *Service) Effective(ctx context.Context, displayID string) (proto.State,
 		if err := tx.Where("id = ?", displayID).Take(&d).Error; err != nil {
 			return notFound(err, "display "+displayID)
 		}
-		keys := []string{DisplayScope(d.ID)}
-		if d.Group != "" {
-			keys = append(keys, GroupScope(d.Group))
+		groups, err := groupIDsOf(tx, d.ID)
+		if err != nil {
+			return err
 		}
-		keys = append(keys, ScopeAll)
+		keys := []string{DisplayScope(d.ID), ScopeAll}
+		for _, g := range groups {
+			keys = append(keys, GroupScope(g))
+		}
 
 		var scopes []models.Scope
 		if err := tx.Where("scope_key IN ?", keys).Find(&scopes).Error; err != nil {
@@ -220,20 +241,42 @@ func (s *Service) Effective(ctx context.Context, displayID string) (proto.State,
 		if err != nil {
 			return err
 		}
-		byKey := make(map[string]models.Scope, len(scopes))
-		for _, sc := range scopes {
-			byKey[sc.Key] = sc
-		}
-		for _, k := range keys {
-			if sc, ok := byKey[k]; ok {
-				st, err = s.build(tx, sc, version)
-				return err
-			}
+		if sc, ok := winner(scopes, DisplayScope(d.ID)); ok {
+			st, err = s.build(tx, sc, version)
+			return err
 		}
 		st = BuiltinBlank(version)
 		return nil
 	})
 	return st, err
+}
+
+// winner picks the scope that applies to a display from the scopes set on
+// its keys: the display scope, else the most recently set group scope, else
+// the all scope.
+func winner(scopes []models.Scope, displayKey string) (models.Scope, bool) {
+	var group, all *models.Scope
+	for i := range scopes {
+		sc := &scopes[i]
+		switch {
+		case sc.Key == displayKey:
+			return *sc, true
+		case sc.Key == ScopeAll:
+			all = sc
+		case group == nil || sc.SetVersion > group.SetVersion ||
+			// Equal versions only arise from rows written before
+			// SetVersion existed; break the tie deterministically.
+			(sc.SetVersion == group.SetVersion && sc.Key > group.Key):
+			group = sc
+		}
+	}
+	if group != nil {
+		return *group, true
+	}
+	if all != nil {
+		return *all, true
+	}
+	return models.Scope{}, false
 }
 
 // build turns a stored scope into the State a display receives.
