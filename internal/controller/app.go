@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/webapp"
 	"github.com/the-maldridge/webapp/auth"
 	"github.com/the-maldridge/webapp/db"
@@ -49,6 +50,7 @@ func WebOptions(cfg Config) []webapp.Option {
 		webapp.WithSiteTitle(SiteTitle),
 		webapp.WithTheme(ThemeName),
 		webapp.WithTemplates(TemplateNamespace, Templates()),
+		webapp.WithComponent(models.All()...),
 	}
 }
 

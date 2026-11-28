@@ -5,6 +5,7 @@ go 1.27.1
 require (
 	github.com/the-maldridge/webapp v0.0.2
 	github.com/the-maldridge/webapp-bulma v0.0.3
+	gorm.io/gorm v1.31.2
 )
 
 require (
@@ -24,5 +25,4 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 	gorm.io/driver/postgres v1.6.3 // indirect
 	gorm.io/driver/sqlite v1.6.0 // indirect
-	gorm.io/gorm v1.31.2 // indirect
 )

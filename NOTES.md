@@ -37,6 +37,27 @@ deviations from the design, and a log per phase.
   (`{"type":"prepare","id":"s1","state":{...}}`) rather than flattened into the
   envelope, so a State field can never collide with an envelope field such as
   `id` or `type`.
+- **Asset rows have a numeric primary key**, plus a unique, nullable
+  `sha256` column, instead of `ID = sha256`. A video's stored file is the
+  transcoder's output, so its hash is unknown when the upload creates the
+  `processing` row. Players still see the sha256 as `proto.Asset.ID`.
+  `PlaylistItem.AssetID` and `Scope.BlankAssetID` reference the numeric key.
+  `FinishAsset` deduplicates: when the hash already exists, the new row is
+  deleted and the original returned.
+- **More writes bump the state version than Scope writes alone.** Decision
+  #8's intent is "a display's state changes ⇒ the version rises". Playlist
+  item add, update, move, and remove, a display's group change, and display
+  create and delete also bump, in the same transaction. Renames do not.
+- **Column names avoid SQL keywords**: `Display.Group` is `display_group`,
+  `PlaylistItem.Position` is `sort_order`, and `Scope.Key` is `scope_key`
+  (webapp db docs: Postgres reserves words SQLite accepts).
+- **Edits that would make an active scope unplayable are refused**
+  (`ErrInUse`): deleting a playing playlist, removing the last item of one,
+  and deleting an asset used by a playlist or as a blank image. As a second
+  line of defence, `Effective` shows black (and logs a warning) if a stored
+  scope still cannot be built.
+- **The service depends on gorm only**, not on webapp. Its tests open SQLite
+  through `webapp/db` so the pragmas match production.
 - **`GET /` is public in Phase 0** so the acceptance test can render it without
   credentials. Phase 3 puts it behind the admin guard.
 
@@ -278,3 +299,47 @@ Verified:
 
 Deviations: clock-sync direction and nested `state` key (see Deviations
 above).
+
+### Phase 2: models and state service
+
+Built:
+- `internal/controller/models`: Display, Asset, Playlist, PlaylistItem,
+  Scope, and Meta, with pinned table names. They are registered through
+  `webapp.WithComponent(models.All()...)` in `WebOptions`, so the real app
+  and webapptest both migrate them.
+- `internal/controller/service` (gorm, no HTTP):
+  - Scopes: `SetScope`, `ClearScope`, `GetScope`, `ListScopes`, `Targets`
+    (displays to push to after a scope change), `Effective`, and
+    `StateVersion`.
+  - Displays: create, get, list, update, delete, touch, and `Groups`.
+  - Assets: create, finish (with dedupe), fail, get, get by sha, list,
+    list by status, and delete with an in-use check.
+  - Playlists: create, rename, delete, list, get with items and assets, and
+    add, update, remove, and move items.
+  - `Meta.StateVersion` is incremented in the same transaction as each
+    state-changing write.
+  - Display IDs and group names are normalized: trimmed, lower-cased, and
+    matching `[a-z0-9][a-z0-9-]{0,62}`.
+
+Verified (13 tests, 83% coverage, a temporary SQLite database through
+`webapp/db`):
+- Display beats group, group beats all, and all beats the built-in blank.
+  Each clear falls back exactly one level.
+- The pushed `Version` always equals the global counter and never
+  decreases. It rises when clearing hands control to an older, wider scope.
+  Clearing an unset scope does not bump.
+- A stored `EpochMS` is unchanged across repeated `Effective` calls as the
+  clock advances, and re-triggering sets a new one.
+- A playlist with a failed, processing, or missing asset, or with no items,
+  is rejected at `SetScope` without bumping or storing anything. So are
+  `javascript:` and `file:` URLs, a video or failed blank image, an unknown
+  display, and a bad key.
+- The manifest lists each referenced asset exactly once (6 items,
+  3 assets). Default durations are 8 s for images and the clip length for
+  videos.
+- Mutation checks: reversing the precedence order fails `TestPrecedence`,
+  and not bumping on clear fails `TestVersionIsGlobalAndMonotonic`.
+- `make all` passes, and so does `GOWORK=off go test ./...`.
+
+Deviations: numeric asset key; the wider set of version-bumping writes;
+SQL-keyword-free column names (see Deviations above).

@@ -1,0 +1,131 @@
+// Package models holds the controller's gorm models. They are plain structs,
+// registered with the application as components (see All), and contain no
+// behaviour beyond table naming.
+package models
+
+import "time"
+
+// Asset statuses.
+const (
+	AssetProcessing = "processing"
+	AssetReady      = "ready"
+	AssetFailed     = "failed"
+)
+
+// Display is one physical screen running a player.
+type Display struct {
+	// ID is the display's slug, lower case, and the suffix of its
+	// authentication identity.
+	ID   string `gorm:"primaryKey;size:63"`
+	Name string `gorm:"size:255;not null"`
+	// Group is the display's group name, empty for none. The column is
+	// not called "group", which is a reserved word.
+	Group     string `gorm:"column:display_group;size:63;not null;index"`
+	Enabled   bool   `gorm:"not null"`
+	LastSeen  *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName pins the table name.
+func (Display) TableName() string { return "displays" }
+
+// Asset is an uploaded image or video.
+//
+// The row has its own numeric key because an asset's content hash is not
+// known when the row is created: a video's stored file is the transcoder's
+// output, which exists only after processing. SHA256 is set when the asset
+// becomes ready, and is what players see as the asset ID.
+type Asset struct {
+	ID     uint    `gorm:"primaryKey"`
+	SHA256 *string `gorm:"column:sha256;size:64;uniqueIndex"`
+	Kind   string  `gorm:"size:16"`  // proto.KindImage or proto.KindVideo; may be empty while processing
+	Ext    string  `gorm:"size:8"`   // stored file extension, set when ready
+	Bytes  int64   `gorm:"not null"` // stored file size
+	DurMS  int64   `gorm:"not null"` // videos: from ffprobe; images: 0
+	Name   string  `gorm:"size:255;not null"`
+	Status string  `gorm:"size:16;not null;index"`
+	Error  string  `gorm:"size:1024"`
+	// UploadKey is the blob key of the original upload while it is being
+	// processed.
+	UploadKey string `gorm:"size:255"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName pins the table name.
+func (Asset) TableName() string { return "assets" }
+
+// Ready reports whether the asset can be played.
+func (a Asset) Ready() bool { return a.Status == AssetReady && a.SHA256 != nil }
+
+// Playlist is a named, ordered list of items.
+type Playlist struct {
+	ID        uint   `gorm:"primaryKey"`
+	Name      string `gorm:"size:255;not null;uniqueIndex"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName pins the table name.
+func (Playlist) TableName() string { return "playlists" }
+
+// PlaylistItem is one entry of a playlist.
+type PlaylistItem struct {
+	ID         uint `gorm:"primaryKey"`
+	PlaylistID uint `gorm:"not null;index:playlist_items_order,priority:1"`
+	// Position orders items within a playlist, from 0. The column is not
+	// called "position", which is a keyword in SQL.
+	Position int    `gorm:"column:sort_order;not null;index:playlist_items_order,priority:2"`
+	AssetID  uint   `gorm:"not null;index"`
+	DurMS    int64  `gorm:"not null"`
+	Fit      string `gorm:"size:16;not null"`
+}
+
+// TableName pins the table name.
+func (PlaylistItem) TableName() string { return "playlist_items" }
+
+// Scope is the desired state stored for one scope key: "all",
+// "group:<name>", or "display:<id>". A missing row means the scope is not set.
+type Scope struct {
+	Key          string `gorm:"column:scope_key;primaryKey;size:80"`
+	Mode         string `gorm:"size:16;not null"`
+	PlaylistID   *uint  `gorm:"index"`
+	EpochMS      int64  `gorm:"not null"`
+	PageURL      string `gorm:"size:2048"`
+	PageNavigate bool   `gorm:"not null"`
+	BlankAssetID *uint  `gorm:"index"`
+	FadeMS       int    `gorm:"not null"`
+	UpdatedAt    time.Time
+}
+
+// TableName pins the table name.
+func (Scope) TableName() string { return "scopes" }
+
+// MetaID is the primary key of the single Meta row.
+const MetaID = 1
+
+// Meta is a single row of global counters.
+type Meta struct {
+	ID uint `gorm:"primaryKey"`
+	// StateVersion is the global change counter. It is incremented in the
+	// same transaction as every write that can change some display's
+	// effective state, and is the Version of every pushed State.
+	StateVersion int64 `gorm:"not null"`
+}
+
+// TableName pins the table name.
+func (Meta) TableName() string { return "meta" }
+
+// All returns every model, parents before children, for registration with
+// webapp.WithComponent.
+func All() []any {
+	return []any{
+		&Meta{},
+		&Display{},
+		&Asset{},
+		&Playlist{},
+		&PlaylistItem{},
+		&Scope{},
+	}
+}
