@@ -70,6 +70,7 @@ func WebOptions(cfg Config) []webapp.Option {
 		// except the upload back at the framework default.
 		webapp.WithMaxBodyBytes(uploadBodyLimit(cfg.UploadLimit())),
 		webapp.WithModule(
+			siteModuleInfo(),
 			state.Module(),
 			ws.Module(),
 			displays.Module(),
@@ -153,9 +154,9 @@ func bootstrap(ctx context.Context, svc *auth.Service, cfg Config) error {
 	return nil
 }
 
-// Routes registers the application-level routes, the home page and sign in
-// and out, and installs the per-route body limits. Feature routes belong to
-// modules.
+// Routes registers the application-level routes, the home page, sign in
+// and out, and the site icon, and installs the per-route body limits.
+// Feature routes belong to modules.
 //
 // Call it once, after authentication is installed.
 func Routes(a *webapp.App) {
@@ -164,8 +165,10 @@ func Routes(a *webapp.App) {
 	} else {
 		a.Handler = limitBodies(a.Handler, "", 0)
 	}
+	shareFavicon(a)
 	a.Route("/", func(r webapp.Router) {
 		r.Get("/", r.Public(home(a)))
+		r.Get("/favicon.ico", r.Public(faviconHandler()))
 		r.Get("/login", r.Public(loginPage(a)))
 		r.Post("/login", r.Public(signIn(a)))
 		r.Post("/logout", r.RequireLogin(logout(a)))

@@ -842,6 +842,10 @@ therefore fails to build the controller (`no required module provides
 package github.com/the-maldridge/webapp/blob`). Fix in the framework
 repositories (push, then tag, then bump `go.mod` here); the README says
 so meanwhile.
+- **The site icon needs webapp-bulma `0408a50`**, which links
+  `favicon` when the application shares it. With an older theme the
+  controller still serves `/favicon.ico`, but its pages carry no icon link.
+  That is harmless, but one more reason the theme needs pushing.
 
 ## Phase log
 
@@ -1658,3 +1662,26 @@ Verified:
   pages rendered in Chromium.
 
 Not done: pages as playlist items (Future work).
+
+### Site icon
+
+Built:
+- A favicon of the seven broadcast colour bars over the short reverse
+  ("castellated") row:
+  `internal/controller/static/favicon.svg`, and `favicon.ico` (16, 32,
+  and 48 px, rendered from the SVG).
+- A `site` module (`internal/controller/site.go`), whose only job is to
+  serve the controller's own static files at `/static/playout/`.
+  `Routes` shares the SVG's build-stamped URL as `favicon` with every
+  render, and serves `/favicon.ico` publicly.
+- webapp-bulma `0408a50` (owner-approved): `base.p2` links `favicon` when
+  the application supplies it, and nothing otherwise. It has a render
+  test and is documented in the theme's README and AGENTS.
+
+Verified: `TestFavicon` checks the link on the sign-in, admin, and
+not-found pages, and that the SVG and the ICO are served to anonymous
+requests. The theme's `make all` passes, as does its new test against the
+published framework (`GOWORK=off`). The draft was checked at 16, 32, and 64
+px on light and dark backgrounds. The owner chose the castellated variant
+over plain bars. At 16 px its bottom row is busy, and the light grey first
+bar is faint on a light tab bar.
