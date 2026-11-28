@@ -109,8 +109,8 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 | Phase 4: hub, `/ws/display`, fakeplayer | DESIGN §5.4; NOTES finding 7 |
 | Phase 5: media ingest, playlists | DESIGN §5.5, §5.6; NOTES findings 4, 7, 8 |
 | Phase 6: control page | DESIGN §5.6, Phase 6 |
-| Phase 7: player shell + window (standalone) | DESIGN §6.4–6.7; `go doc github.com/crgimenes/glaze` and its `core` package |
-| Phase 8: player ↔ controller | DESIGN §6.2, §6.3 |
+| Phase 7: player shell + window (standalone) | DESIGN §6.4–6.7; `go doc github.com/crgimenes/glaze` and its `core` package; NOTES finding 13 |
+| Phase 8: player ↔ controller | DESIGN §6.2, §6.3; NOTES finding 13, Phase 7 deviations (scenes, no shell version check) |
 | Phase 9: takeover and blank end to end | DESIGN §6.5, Phase 9 |
 | Phase 10: hardening, docs, packaging | DESIGN Phase 10 |
 | Any webapp API question | `go doc github.com/the-maldridge/webapp/...` and the package `example_test.go` files; NOTES findings |
@@ -143,6 +143,17 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 - **Playlist `EpochMS` is stored with the scope** when triggered and is never
   recomputed on read.
 - **Never reload the shell to switch modes**, except full-navigation takeover.
+- **glaze threading.** `NewWindow` and `Run` on the main goroutine (locked
+  in `cmd/player`'s `init`); everything else through `player.Window`, which
+  sends `Eval` and `Navigate` through `Dispatch`. Set `Local` hooks before
+  `Serve`.
+- **The shell shows the last state it is given**; version ordering is the
+  Go player's job. States reach the page only as a JSON string literal
+  through `JSON.parse` (`callJS`), never as code.
+- **Shell changes keep the shared vectors in step**: `position.js` and
+  `proto.Position` both pass `internal/player/shell/position_vectors.json`.
+  Check the shell with `player -selftest -headless` (WebKit) as well as
+  `make test` (Chromium, if installed).
 - **Admin routes guard on `auth.CoreAdmin()`.** Display routes guard on
   `displays.PermPlay` (`DISPLAYS:PLAY`) **and** call
   `displays.DisplayID(authSvc, r)`, which requires a bearer token and the
@@ -162,7 +173,8 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 
 ## Don'ts
 
-- No npm, no JS build step, no frontend framework. Admin pages are
+- No npm, no JS build step, no frontend framework (the player shell
+  included: plain ES5-style JS, no inline scripts, CSP `script-src 'self'`). Admin pages are
   server-rendered pongo2 through the Bulma theme. No inline `<script>` in
   templates.
 - Don't guess webapp or glaze APIs: `go doc` and the source win over

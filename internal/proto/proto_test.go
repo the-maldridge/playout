@@ -3,6 +3,7 @@ package proto
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -322,5 +323,36 @@ func TestStateAssets(t *testing.T) {
 	}
 	if (Asset{ID: "ab", Ext: "mp4"}).FileName() != "ab.mp4" {
 		t.Error("FileName")
+	}
+}
+
+// TestPositionSharedVectors runs the vectors shell's position.js is tested
+// against too, so the Go and JS implementations share one contract.
+func TestPositionSharedVectors(t *testing.T) {
+	data, err := os.ReadFile("../player/shell/position_vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Cases []struct {
+			Name    string  `json:"name"`
+			EpochMS int64   `json:"epoch_ms"`
+			Durs    []int64 `json:"durs"`
+			Now     int64   `json:"now"`
+			Idx     int     `json:"idx"`
+			Offset  int64   `json:"offset"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Cases) < 10 {
+		t.Fatalf("only %d vectors", len(file.Cases))
+	}
+	for _, c := range file.Cases {
+		idx, off := Position(Playlist{EpochMS: c.EpochMS, Items: items(c.Durs...)}, c.Now)
+		if idx != c.Idx || off != c.Offset {
+			t.Errorf("%s: Position = (%d, %d), want (%d, %d)", c.Name, idx, off, c.Idx, c.Offset)
+		}
 	}
 }

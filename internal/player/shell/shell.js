@@ -1,0 +1,567 @@
+// shell.js: the player's page. It shows one state at a time and switches
+// between states without a white or black flash. No libraries, no build step.
+//
+// The Go player drives it through window.__player (called with Eval), and
+// it talks back with fetch() to the player's loopback server, under the
+// per-run token path the page was loaded from:
+//
+//   POST hello   the page has loaded; the player answers with setClock and
+//                apply
+//   POST event   {type: "ready"|"slide"|"shown"|"error", ...}
+//
+// Every state is rendered as a scene: a full-screen layer built hidden,
+// loaded until its first frame can be drawn, then faded in over the scene
+// on screen, which is removed once covered. Building before showing is what
+// keeps loading states off the screen, and covering rather than
+// cross-dissolving through black is what keeps transitions flash-free.
+//
+//   playlist  two slots that take turns; the next item is preloaded into
+//             the idle slot and fades in over the current one at its time
+//   page      a sandboxed iframe, shown after its load event
+//   blank     black, or an image shown contained
+(function () {
+  'use strict';
+
+  var position = window.PlayoutPosition;
+  var base = location.pathname.replace(/shell\/[^/]*$/, ''); // "/t/<token>/"
+  var stage = document.getElementById('stage');
+
+  var offsetMS = 0; // server time = Date.now() + offsetMS
+  function now() {
+    return Date.now() + offsetMS;
+  }
+
+  // --- talking to the player ---
+
+  function post(path, body) {
+    return fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      keepalive: true
+    }).catch(function () {});
+  }
+
+  function event(type, fields) {
+    var body = fields || {};
+    body.type = type;
+    body.at_ms = now();
+    post('event', body);
+  }
+
+  function error(message) {
+    event('error', { message: String(message) });
+  }
+
+  // --- comparing states ---
+
+  // stable renders a value as JSON with sorted keys, so two states compare
+  // equal however their fields were ordered.
+  function stable(v) {
+    if (v === null || typeof v !== 'object') {
+      return JSON.stringify(v === undefined ? null : v);
+    }
+    if (Array.isArray(v)) {
+      return '[' + v.map(stable).join(',') + ']';
+    }
+    return '{' + Object.keys(v).sort().filter(function (k) {
+      return v[k] !== undefined && v[k] !== null;
+    }).map(function (k) {
+      return JSON.stringify(k) + ':' + stable(v[k]);
+    }).join(',') + '}';
+  }
+
+  // visible is what a state puts on screen. Two states with the same
+  // visible key are the same scene: re-applying one is a no-op, whatever
+  // else differs (version, fade, the content an intervention covers).
+  function visible(state) {
+    switch (state.mode) {
+      case 'playlist':
+        return stable({ mode: 'playlist', playlist: state.playlist });
+      case 'page':
+        return stable({ mode: 'page', page: state.page });
+      default:
+        return stable({ mode: 'blank', blank_asset: state.blank_asset || null });
+    }
+  }
+
+  function fadeOf(state) {
+    return state.fade_ms > 0 ? state.fade_ms : 600;
+  }
+
+  // --- media ---
+
+  function mediaURL(asset) {
+    return base + 'media/' + asset.id + '.' + asset.ext;
+  }
+
+  // withTimeout resolves to the promise's value, or to fallback after ms.
+  function withTimeout(promise, ms, fallback) {
+    return new Promise(function (resolve) {
+      var t = setTimeout(function () { resolve(fallback); }, ms);
+      promise.then(function (v) { clearTimeout(t); resolve(v); });
+    });
+  }
+
+  var loadTimeoutMS = 15000;
+
+  // loadMedia builds an <img> or a muted, looping <video> for an asset and
+  // resolves to {el, ok} once its first frame can be drawn, or it failed.
+  function loadMedia(asset, fit) {
+    var el;
+    var p;
+    if (asset.kind === 'video') {
+      el = document.createElement('video');
+      el.muted = true;
+      el.defaultMuted = true;
+      el.playsInline = true;
+      el.setAttribute('playsinline', '');
+      el.setAttribute('muted', '');
+      el.loop = true; // an item longer than its video loops it
+      el.preload = 'auto';
+      p = new Promise(function (resolve) {
+        el.addEventListener('loadeddata', function () { resolve(true); }, { once: true });
+        el.addEventListener('error', function () { resolve(false); }, { once: true });
+      });
+      el.src = mediaURL(asset);
+      el.load();
+    } else {
+      el = new Image();
+      el.decoding = 'async';
+      el.src = mediaURL(asset);
+      p = el.decode().then(function () { return true; }, function () { return false; });
+    }
+    el.className = 'media';
+    el.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
+    return withTimeout(p, loadTimeoutMS, false).then(function (ok) {
+      if (!ok) {
+        error('cannot load ' + asset.kind + ' ' + asset.id + '.' + asset.ext);
+      }
+      return { el: el, ok: ok };
+    });
+  }
+
+  function startVideo(el, offsetMS) {
+    if (el.tagName !== 'VIDEO') {
+      return;
+    }
+    var d = el.duration;
+    if (isFinite(d) && d > 0) {
+      el.currentTime = (offsetMS / 1000) % d;
+    }
+    var p = el.play();
+    if (p && p.catch) {
+      p.catch(function (e) { error('video will not play: ' + e); });
+    }
+  }
+
+  function stopVideo(el) {
+    if (el && el.tagName === 'VIDEO') {
+      el.pause();
+    }
+  }
+
+  // --- scenes ---
+
+  function layer(cls) {
+    var el = document.createElement('div');
+    el.className = cls;
+    return el;
+  }
+
+  // PlaylistScene plays a playlist on the shared clock.
+  function PlaylistScene(state) {
+    this.state = state;
+    this.pl = state.playlist;
+    this.fade = fadeOf(state);
+    this.el = layer('scene');
+    this.assets = {};
+    var assets = this.pl.assets || [];
+    for (var i = 0; i < assets.length; i++) {
+      this.assets[assets[i].id] = assets[i];
+    }
+    this.slots = [this.newSlot(), this.newSlot()];
+    this.active = -1; // index into slots of the one on screen
+    this.shown = -1; // playlist index on screen
+    this.timer = 0;
+    this.z = 0;
+    this.stopped = false;
+  }
+
+  PlaylistScene.prototype.newSlot = function () {
+    var s = { el: layer('slot'), idx: -1, load: null, media: null, ok: false };
+    this.el.appendChild(s.el);
+    return s;
+  };
+
+  // fill loads item idx into slot s, replacing what it held.
+  PlaylistScene.prototype.fill = function (s, idx) {
+    var item = this.pl.items[idx];
+    var asset = this.assets[item.asset_id];
+    if (s.media) {
+      stopVideo(s.media);
+      s.el.removeChild(s.media);
+      s.media = null;
+    }
+    s.idx = idx;
+    s.ok = false;
+    if (!asset) {
+      error('item ' + idx + ' asset ' + item.asset_id + ' is not in the manifest');
+      s.load = Promise.resolve(s);
+      return s.load;
+    }
+    var self = this;
+    s.load = loadMedia(asset, item.fit).then(function (m) {
+      if (s.idx !== idx || self.stopped) {
+        return s; // refilled or stopped meanwhile
+      }
+      s.media = m.el;
+      s.ok = m.ok;
+      s.el.appendChild(m.el);
+      return s;
+    });
+    return s.load;
+  };
+
+  PlaylistScene.prototype.next = function (idx) {
+    var items = this.pl.items;
+    for (var n = 1; n <= items.length; n++) {
+      var j = (idx + n) % items.length;
+      if (items[j].dur_ms > 0) {
+        return j;
+      }
+    }
+    return idx;
+  };
+
+  // load preloads the item that is on screen now and the one after it.
+  PlaylistScene.prototype.load = function () {
+    var p = position(this.pl, now());
+    var first = this.fill(this.slots[0], p.idx);
+    var nxt = this.next(p.idx);
+    if (nxt !== p.idx) {
+      this.fill(this.slots[1], nxt);
+    }
+    return first.then(function () {});
+  };
+
+  PlaylistScene.prototype.start = function () {
+    this.tick();
+  };
+
+  PlaylistScene.prototype.slotFor = function (idx) {
+    for (var i = 0; i < this.slots.length; i++) {
+      if (this.slots[i].idx === idx && i !== this.active) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  PlaylistScene.prototype.tick = function () {
+    if (this.stopped) {
+      return;
+    }
+    var self = this;
+    var p = position(this.pl, now());
+    if (p.idx !== this.shown) {
+      this.show(p.idx, p.offset);
+    }
+    var item = this.pl.items[p.idx];
+    var left = item ? item.dur_ms - p.offset : 1000;
+    // Wake at the boundary, and at least once a second so a clock change
+    // is followed.
+    this.timer = setTimeout(function () { self.tick(); }, Math.max(10, Math.min(left, 1000)));
+  };
+
+  // show brings item idx on screen, offset ms into it.
+  PlaylistScene.prototype.show = function (idx, offset) {
+    var self = this;
+    this.shown = idx;
+    var i = this.slotFor(idx);
+    if (i < 0) {
+      // Not preloaded (a clock jump, or a single slot in use): load into
+      // the idle slot. The current item stays up until it is ready.
+      i = this.active === 0 ? 1 : 0;
+      this.fill(this.slots[i], idx);
+    }
+    var s = this.slots[i];
+    s.load.then(function () {
+      if (self.stopped || s.idx !== idx || self.shown !== idx) {
+        return;
+      }
+      if (!s.ok && self.active >= 0) {
+        return; // a media error: keep what is showing, keep the schedule
+      }
+      var first = self.active < 0;
+      var old = first ? null : self.slots[self.active];
+      self.active = i;
+      // Start a video where the schedule is now, which is later than when
+      // show was called if it had to load.
+      var pos = position(self.pl, now());
+      startVideo(s.media, pos.idx === idx ? pos.offset : offset);
+      s.el.style.zIndex = String(++self.z);
+      s.el.style.transition = first ? 'none' : 'opacity ' + self.fade + 'ms linear';
+      s.el.style.opacity = '1';
+      event('slide', { idx: idx, version: self.state.version });
+      setTimeout(function () {
+        if (self.stopped || self.active !== i) {
+          return;
+        }
+        if (old) {
+          // Covered now: hide it and preload the item after this one.
+          old.el.style.transition = 'none';
+          old.el.style.opacity = '0';
+          stopVideo(old.media);
+        }
+        var nxt = self.next(idx);
+        if (nxt !== idx) {
+          var idle = self.slots[i === 0 ? 1 : 0];
+          if (idle.idx !== nxt) {
+            self.fill(idle, nxt);
+          }
+        }
+      }, first ? 0 : self.fade + 50);
+    });
+  };
+
+  PlaylistScene.prototype.stop = function () {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    for (var i = 0; i < this.slots.length; i++) {
+      stopVideo(this.slots[i].media);
+    }
+  };
+
+  // PageScene shows a web page in a sandboxed iframe: scripts and forms
+  // work, but it cannot navigate the shell away (no allow-top-navigation)
+  // or open windows, and it never learns the shell's URL (no referrer).
+  function PageScene(state) {
+    this.state = state;
+    this.el = layer('scene');
+    this.frame = document.createElement('iframe');
+    this.frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+    this.frame.setAttribute('referrerpolicy', 'no-referrer');
+    this.frame.setAttribute('allow', 'autoplay');
+    this.el.appendChild(this.frame);
+  }
+
+  PageScene.prototype.load = function () {
+    var f = this.frame;
+    var url = this.state.page.url;
+    var p = new Promise(function (resolve) {
+      f.addEventListener('load', function () { resolve(true); }, { once: true });
+    });
+    f.src = url;
+    return withTimeout(p, loadTimeoutMS, false).then(function (ok) {
+      if (!ok) {
+        error('page did not load within ' + loadTimeoutMS + 'ms: ' + url);
+      }
+    });
+  };
+
+  PageScene.prototype.start = function () {};
+  PageScene.prototype.stop = function () {};
+
+  // BlankScene is black, or an image shown whole on black.
+  function BlankScene(state) {
+    this.state = state;
+    this.el = layer('scene');
+  }
+
+  BlankScene.prototype.load = function () {
+    var a = this.state.blank_asset;
+    if (!a) {
+      return Promise.resolve();
+    }
+    var el = this.el;
+    return loadMedia(a, 'contain').then(function (m) {
+      if (m.ok) {
+        el.appendChild(m.el);
+      }
+    });
+  };
+
+  BlankScene.prototype.start = function () {};
+  BlankScene.prototype.stop = function () {};
+
+  function build(state) {
+    switch (state.mode) {
+      case 'playlist':
+        if (state.playlist && state.playlist.items && state.playlist.items.length) {
+          return new PlaylistScene(state);
+        }
+        error('playlist state without items; showing black');
+        return new BlankScene({ mode: 'blank', fade_ms: state.fade_ms });
+      case 'page':
+        if (state.page && state.page.url) {
+          return new PageScene(state);
+        }
+        error('page state without a URL; showing black');
+        return new BlankScene({ mode: 'blank', fade_ms: state.fade_ms });
+      case 'blank':
+        return new BlankScene(state);
+      default:
+        error('unknown mode ' + state.mode + '; showing black');
+        return new BlankScene({ mode: 'blank', fade_ms: state.fade_ms });
+    }
+  }
+
+  // --- what is on screen ---
+
+  var z = 0;
+  var onScreen = null; // {scene, key}
+  var pending = null; // {scene, key}: an apply loading
+  var prepared = {}; // id -> {scene, key, loaded}
+
+  // newScene builds a scene for state and starts loading it, hidden on top
+  // of the stage.
+  function newScene(state, key) {
+    var s = build(state);
+    s.el.style.opacity = '0';
+    s.el.style.zIndex = '0';
+    stage.appendChild(s.el);
+    return { scene: s, key: key, state: state, loaded: s.load() };
+  }
+
+  function discard(entry) {
+    if (!entry || (onScreen && entry.scene === onScreen.scene)) {
+      return;
+    }
+    entry.scene.stop();
+    if (entry.scene.el.parentNode) {
+      stage.removeChild(entry.scene.el);
+    }
+  }
+
+  // reveal fades a loaded scene in over everything, then removes the
+  // scenes it covers.
+  function reveal(entry) {
+    var s = entry.scene;
+    var fade = fadeOf(entry.state);
+    var first = onScreen === null;
+    var old = onScreen;
+    onScreen = entry;
+    s.start();
+    s.el.style.zIndex = String(++z);
+    s.el.style.transition = first ? 'none' : 'opacity ' + fade + 'ms linear';
+    // Force the start opacity to be drawn before the transition begins.
+    void s.el.offsetWidth;
+    s.el.style.opacity = '1';
+    event('shown', { mode: entry.state.mode, version: entry.state.version });
+    setTimeout(function () {
+      if (old && old !== onScreen) {
+        old.scene.stop();
+        if (old.scene.el.parentNode) {
+          stage.removeChild(old.scene.el);
+        }
+      }
+    }, first ? 0 : fade + 100);
+  }
+
+  // accept checks a state is an object. Which states to show, and in what
+  // order, is the Go player's decision (DESIGN 6.2); the shell shows the
+  // last one it is given, even if its version is lower (a state file
+  // edited by hand).
+  function accept(state) {
+    return !!state && typeof state === 'object';
+  }
+
+  // apply shows state as soon as it is loaded, keeping the current scene up
+  // until then. The same visible state again is a no-op.
+  function apply(state) {
+    if (!accept(state)) {
+      return;
+    }
+    // A plain state supersedes any switch in flight.
+    Object.keys(prepared).forEach(function (id) {
+      discard(prepared[id]);
+      delete prepared[id];
+    });
+    var key = visible(state);
+    if (onScreen && onScreen.key === key) {
+      discard(pending);
+      pending = null;
+      onScreen.state = state;
+      return;
+    }
+    if (pending && pending.key === key) {
+      pending.state = state;
+      return;
+    }
+    discard(pending);
+    var entry = newScene(state, key);
+    pending = entry;
+    entry.loaded.then(function () {
+      if (pending !== entry) {
+        return;
+      }
+      pending = null;
+      reveal(entry);
+    });
+  }
+
+  // prepare loads state hidden and reports ready; commit shows it.
+  function prepare(id, state) {
+    if (!accept(state)) {
+      return;
+    }
+    var key = visible(state);
+    var entry;
+    if (onScreen && onScreen.key === key) {
+      entry = { same: true, state: state, loaded: Promise.resolve() };
+    } else {
+      entry = newScene(state, key);
+    }
+    prepared[id] = entry;
+    entry.loaded.then(function () {
+      if (prepared[id] === entry) {
+        event('ready', { id: id });
+      }
+    });
+  }
+
+  function commit(id, atMS) {
+    var entry = prepared[id];
+    if (!entry) {
+      return;
+    }
+    delete prepared[id];
+    var wait = Math.max(0, atMS - now());
+    setTimeout(function () {
+      entry.loaded.then(function () {
+        if (entry.same) {
+          if (onScreen) {
+            onScreen.state = entry.state;
+          }
+          return;
+        }
+        discard(pending);
+        pending = null;
+        reveal(entry);
+      });
+    }, wait);
+  }
+
+  function setClock(ms) {
+    offsetMS = Number(ms) || 0;
+  }
+
+  window.__player = {
+    apply: apply,
+    prepare: prepare,
+    commit: commit,
+    setClock: setClock,
+    now: now,
+    // For debugging in the inspector.
+    debug: function () {
+      return { offsetMS: offsetMS, onScreen: onScreen && onScreen.state, pending: !!pending, prepared: Object.keys(prepared) };
+    }
+  };
+
+  window.addEventListener('error', function (e) {
+    error('shell: ' + (e.message || e));
+  });
+
+  post('hello', { user_agent: navigator.userAgent });
+})();

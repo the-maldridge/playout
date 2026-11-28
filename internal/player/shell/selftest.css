@@ -1,0 +1,4 @@
+body { font: 16px/1.4 sans-serif; background: #fff; color: #000; margin: 2em; cursor: auto; }
+.pass { color: #060; }
+.fail { color: #a00; font-weight: bold; }
+td, th { padding: 0.2em 0.8em; text-align: left; }

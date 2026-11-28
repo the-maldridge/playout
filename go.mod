@@ -3,13 +3,15 @@ module github.com/the-maldridge/playout
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.15
+	github.com/crgimenes/glaze v0.0.86
 	github.com/the-maldridge/webapp v0.0.2
 	github.com/the-maldridge/webapp-bulma v0.0.3
 	gorm.io/gorm v1.31.2
 )
 
 require (
-	github.com/coder/websocket v1.8.15 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/flosch/pongo2/v6 v6.1.0 // indirect
 	github.com/go-chi/chi/v5 v5.3.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

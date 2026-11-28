@@ -304,6 +304,79 @@ deviations from the design, and a log per phase.
   about 6 s would cut the response off; the scope change and the switch
   still happen.
 
+- **The shell builds scenes, not three fixed layers** (§6.7 has `#slides`,
+  `#takeover`, and `#blank`).
+  - Each state becomes a full-viewport scene: a playlist (two slots), a
+    page (a sandboxed iframe), or a blank (black, or an image contained).
+    The scene loads hidden and fades in over the current one, which is
+    removed once covered.
+  - Every layer is opaque black under its media, and the incoming layer
+    fades in *over* the outgoing one, which stays fully opaque. A
+    cross-dissolve (one in, one out) dips through the background halfway,
+    which is the black flash §7 Phase 7 rules out.
+  - Slides within a playlist work the same way: the next slot fades in on
+    top, and the covered slot is hidden and preloaded with the item after.
+  - The scene key is what the state puts on screen. Re-applying a state
+    whose key matches, whatever its version, fade, `Content`, or
+    `Fallback`, is a no-op, so nothing refades.
+- **The shell has no version check** (§6.7 has `apply` ignore lower
+  versions). Ordering is the Go player's job, and Phase 8's `conn.go` does
+  it per §6.2. The shell shows the last state it is given, which is what a
+  hand-edited `-state-file` needs: going back to a state file with a lower
+  version must work.
+- **Videos are ready at `loadeddata`** (the first frame can be drawn), not
+  `canplay`. Joining mid-item sets `currentTime` to the offset modulo the
+  video's length, since a video shorter than its item loops anyway.
+- **A media error keeps the current item up** and the schedule running;
+  the failed item is skipped when its turn comes, and an `error` event is
+  posted. The very first item failing leaves black until the next item.
+  The Phase 6 failure rules (failed content shows the fallback and
+  retries; a failed intervention drops to its `Content`) are Phase 9 work.
+- **Shell events add `shown`** (a scene is on screen: mode and version) and
+  `selftest`, besides `ready`, `slide`, and `error`. Events carry `at_ms`
+  in server time, for the Phase 8 sync measurement.
+- **Pages are framed in a sandbox**: `allow-scripts allow-same-origin
+  allow-forms`, so a page cannot navigate the shell away or open windows.
+  The shell sends no referrer (`Referrer-Policy`, `<meta>`, and the iframe
+  attribute), so the per-run token never leaves the machine. Its CSP
+  allows frames from `http:` and `https:` only. A site that forbids
+  framing (`X-Frame-Options`, `frame-ancestors`) shows its error page;
+  that is what full navigation is for.
+- **Full-navigation takeover is not in Phase 7.** A `navigate: true` page
+  is framed like any other until Phase 9 implements §6.5.
+- **Player flags.**
+  - The cache defaults to `os.UserCacheDir()/playout-player`
+    (`~/.cache/playout-player`), not `signage-player`, matching the
+    project name.
+  - Added: `-watch-state-file` (polls every 250 ms; a change applies
+    once two reads agree, so a half-written file is not shown, and an
+    invalid file is logged once and skipped); `-selftest` and
+    `-headless` (below); `-width`/`-height` (1280x720, for running
+    without a kiosk compositor); `-version`.
+  - `-state-file` refuses unknown fields and validates the state, so a
+    typo in a hand-written file is reported.
+- **The loopback server hardens §6.4.**
+  - It accepts only its own `Host` (DNS rebinding) and only
+    `application/json` posts, which a web page cannot send cross-origin
+    without a preflight the server never answers. Bodies are capped at
+    64 KiB.
+  - Media names must be `<sha256>.<jpg|png|webp|mp4>`, served with fixed
+    content types rather than the system MIME table.
+- **Startup shows the GTK window background** for about 200–300 ms before
+  the shell's first paint: near-white (246,245,244) under the default
+  Adwaita theme. glaze has no option for the window's colour (finding 13).
+  - Forcing `GTK_THEME=Adwaita:dark` makes it dark grey, but WebKitGTK
+    then reports `prefers-color-scheme: dark` to framed pages (example.com
+    rendered dark), and `color-scheme: light` on the iframe does not
+    override it. Rejected: pages must look as they do in a browser.
+  - It is one blink at start, not at a transition. Under `cage` at boot
+    it follows a black screen. A glaze background-colour option would
+    fix it.
+- **`go.mod` is edited by hand**: `go mod tidy` fails while
+  `webapp/blob` is unreleased (`GOWORK=off` resolves webapp v0.0.2). glaze
+  and `coder/websocket`, both imported directly, are in the direct
+  `require` block.
+
 ## Framework findings
 
 Sources: `go doc -all` for each package (resolved against the versions in
@@ -532,6 +605,49 @@ a closed database.
 playout replaces `Run` (see Deviations). A module shutdown hook (an
 `io.Closer` the app calls between the two), or `Run` taking the steps as
 options, would remove the copy.
+
+### 13. glaze v0.0.86 (the player window)
+
+Sources: `go doc -all github.com/crgimenes/glaze` and `.../glaze/core`, and
+the module source (`core/webview_linux.go`, `core/throttle_linux.go`).
+
+- The API is in package `core`, re-exported by `glaze`:
+  `glaze.NewWithOptions(glaze.Options)` returns a `WebView`.
+- `Options` fields used: `Debug`, `NoBridge`, `HideUntilLoaded`, `Hidden`,
+  `DisableThrottling`, `Ephemeral`, `OnNavigation`, `OnClose`,
+  `OnScriptDialog`. Others: `Window`, `SchemeHandlers`,
+  `OnNavigationStart`, `OnURLChange`, `OnContentShown`, `OnNewWindow`,
+  `OnDownload`, `SandboxWebContent`, and more. `OnNavigation` gets a
+  `NavigationEvent{Kind, URL, Err, TLS}`; kinds `NavigationFinished` and
+  `NavigationFailed`.
+- `Bind`/`Unbind` return `ErrBridgeDisabled` with `NoBridge`, as wanted.
+- **Threading.**
+  - `NewWithOptions` calls `runtime.LockOSThread` on the calling
+    goroutine, and `Run` must run on that same goroutine. `cmd/player`
+    locks `main` to the main thread in `init` and does both there.
+  - `Eval` and `Navigate` call WebKitGTK directly, with no hop to the UI
+    thread. `Eval` also returns silently while the view has no URI. So
+    `player.Window` sends both through `Dispatch`, which is safe from any
+    goroutine. A `Dispatch` before `Run` is queued and runs once the loop
+    starts.
+  - `Terminate` is safe from any goroutine.
+- **`HideUntilLoaded`** holds the web view back until the load commits
+  (with a spinner after a delay). Until then the GTK window background
+  shows; there is no option for its colour (see Deviations, startup).
+- **`Hidden` plus `DisableThrottling`** run the view off screen, unthrottled.
+  `player -selftest -headless` uses them; Linux still needs a display
+  session.
+- **WebKitGTK passes the GTK theme's dark preference to framed pages**
+  (`prefers-color-scheme`), and ignores `color-scheme` on the iframe.
+- **Codecs.** Media plays through GStreamer. Here (Void packages
+  libwebkit2gtk41 2.50.4, gstreamer1 and gst-libav 1.28.6) H.264 High `yuv420p` MP4 with faststart, the
+  controller's transcode output, plays muted, loops, and joins mid-item.
+  `avdec_h264` (gst-libav) and `openh264dec` are both installed. A player
+  machine needs one of them; without them the video fails with an
+  `error` event and the slideshow keeps its schedule.
+- Noise on stderr, harmless: "Overriding existing handler for signal 10"
+  (JSC), D-Bus machine-id warnings in a session without one, and "Failed
+  to load cookie file" with `Ephemeral`.
 
 ## Phase log
 
@@ -986,3 +1102,80 @@ Deviations: layered state, the proto fields, the failure rules (with the
 deferred stale bar), degraded states, the one-form page, switching only
 changed displays, the 1 s lead, the summary in the query string, the
 blocking post, and the controller's own `Run` (see Deviations). Finding: 12.
+
+### Phase 7: player shell and window (standalone)
+
+Built:
+- `internal/player/shell` (embedded):
+  - `index.html`, `shell.css`, and `shell.js`, the scene-based
+    `window.__player` with `setClock`, `apply`, `prepare`, and `commit`;
+  - `position.js`, a port of `proto.Position`;
+  - `selftest.html`/`.js`/`.css`;
+  - `position_vectors.json`, 17 cases shared by Go and JS:
+    `proto.TestPositionSharedVectors` reads the same file.
+- `internal/player`:
+  - `Local`, the loopback server (§6.4, hardened; see Deviations);
+  - `Window`, the glaze wrapper (§6.5; finding 13);
+  - `Player`, which queues the latest state and clock until `hello` and
+    passes states as a JSON string literal through `JSON.parse`;
+  - `ReadStateFile` and `WatchStateFile`.
+- `cmd/player`: `-state-file`, `-watch-state-file`, `-cache`, `-debug`,
+  `-width`, `-height`, `-selftest`, `-headless`, and `-version`.
+- `testdata/make-media.sh CACHE_DIR`:
+  - ffmpeg makes flat red, green, and blue stills (1920x1080) and a 3 s
+    H.264 test pattern;
+  - it stores them as `CACHE_DIR/assets/<sha256>.<ext>` and rewrites
+    `state-slideshow.json` (3 images and the video, 5 s each, 600 ms
+    fade), `state-page.json` (example.com), and `state-blank.json` (the
+    blue still) with the hashes.
+  - ffmpeg output can differ by version, so the committed hashes are
+    this machine's. Re-run the script elsewhere before trying the states.
+
+Verified:
+- Self-test:
+  - in WebKit, `player -selftest -headless` prints `selftest PASS: 17
+    vectors` and exits 0;
+  - in Chromium, `TestSelftestInChromium` loads the page with `--headless
+    --dump-dom` against a test `Local` and checks the title and the
+    `selftest` event (skips if Chromium is missing).
+  - Mutation check: changing `t < d` to `t <= d` in `position.js` makes
+    the WebKit self-test fail one vector and exit 1.
+- On the desktop (`DISPLAY=:0`, X11, 956x1041 window, no compositor
+  kiosk), each window frame was captured about ten times a second with
+  ImageMagick `import`, shrunk, and classified by mean colour.
+  - Slideshow, 42 s (two full cycles, eight fades): every item held
+    about 5 s, and each fade was a monotone ramp of about 600 ms. Zero
+    black or white frames in 420.
+  - A 60 s run showed the same on three more cycles.
+  - One earlier run showed a single black frame 50 ms into the first fade
+    after start. Five runs built to repeat it (start on the video 2.5 s
+    before the boundary) did not. `will-change: opacity` on the layers
+    was added as a precaution, and five more runs were also clean.
+  - Video, alone in a 10 s item: the 3 s clip looped three times with
+    motion in 98 of 99 frame pairs and no dark frame.
+  - `-watch-state-file`: slideshow, then blank, then page, then the
+    slideshow again (a lower version) each showed within 440–540 ms of
+    the file write, with no shell errors.
+  - Startup: the GTK background for 200–300 ms, then the shell's black
+    for one or two frames until the first item loads (see Deviations).
+- Unit tests:
+  - `Local`: the shell's headers, files, and no Go source; 404 for a
+    missing or wrong token, traversal, a non-hash or wrong-extension media
+    name, and unknown routes; 421 for a foreign Host; Range on media; JSON
+    only, with size and shape checks on hello and event.
+  - `Player`: nothing evaluated before `hello`; on `hello`, the clock then
+    the latest state; queued again after `Navigating`; a URL built to
+    break out of the literal arrives intact.
+  - State files: strict decode and validation, and the `testdata` states.
+  - The watcher: a half-written or invalid file is skipped, and the same
+    state is not re-applied.
+- `make all`, `make player-nocgo` (forbidden deps), and
+  `go test -race ./internal/player ./internal/proto` pass. The race run
+  first caught the tests setting `Local` hooks after `Serve`. They now set
+  them before, and `cmd/player` starts serving just before `Run`.
+
+Deviations: scenes, no shell version check, `loadeddata` and the video
+offset, media errors, the extra events, the framing sandbox, full
+navigation in Phase 9, the player flags and cache name, loopback
+hardening, the startup background, and the hand-edited `go.mod` (see
+Deviations). Finding: 13.

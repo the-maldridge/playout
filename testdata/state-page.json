@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "mode": "page",
+  "layer": "content",
+  "fade_ms": 600,
+  "page": {"url": "https://example.com/", "navigate": false},
+  "fallback": {"id": "1f1bcb97f270b4eba6c3f3fbf04f33e9b0a470346c01d8e5411d5d3ba542dd07", "kind": "image", "ext": "jpg", "bytes": 12464, "dur_ms": 0}
+}

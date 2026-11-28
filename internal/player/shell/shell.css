@@ -1,0 +1,38 @@
+/* The shell is black edge to edge, with no cursor and no scrolling. Every
+   layer is absolutely positioned over the whole viewport and opaque black
+   underneath its media, so a layer fading in covers what is below it
+   instead of dissolving through to the background. */
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  cursor: none;
+}
+#stage, .scene, .slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+.scene, .slot {
+  background: #000;
+  opacity: 0;
+  /* Composite each layer from the start, rather than promoting it on its
+     first fade, which once showed a black frame (NOTES, Phase 7). */
+  will-change: opacity;
+}
+.media {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+}
