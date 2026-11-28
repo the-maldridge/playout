@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-maldridge/webapp/db"
+	"gorm.io/gorm"
 
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/proto"
@@ -156,7 +157,20 @@ func (f *fixture) effective(id string) proto.State {
 	return st
 }
 
-func page(url string) ScopeInput { return ScopeInput{Mode: proto.ModePage, PageURL: url} }
+// page returns the input that shows url, saving it as a page (named for the
+// URL) on first use.
+func (f *fixture) page(url string) ScopeInput {
+	f.t.Helper()
+	var p models.Page
+	err := f.svc.db.Where("url = ?", url).Take(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		created, cerr := f.svc.CreatePage(f.ctx, PageInput{Name: url, URL: url})
+		f.must(cerr)
+		p, err = *created, nil
+	}
+	f.must(err)
+	return ScopeInput{Mode: proto.ModePage, PageID: p.ID}
+}
 
 func pageOf(st proto.State) string {
 	if st.Mode != proto.ModePage || st.Page == nil {
@@ -177,9 +191,9 @@ func TestPrecedence(t *testing.T) {
 		t.Fatalf("unset: got %+v, want built-in blank", st)
 	}
 
-	f.set(ScopeAll, page("https://all.example/"))
-	f.set(f.gscope("lobby"), page("https://lobby.example/"))
-	f.set(DisplayScope("lobby-1"), page("https://lobby-1.example/"))
+	f.set(ScopeAll, f.page("https://all.example/"))
+	f.set(f.gscope("lobby"), f.page("https://lobby.example/"))
+	f.set(DisplayScope("lobby-1"), f.page("https://lobby-1.example/"))
 
 	cases := map[string]string{
 		"lobby-1": "https://lobby-1.example/", // display beats group
@@ -233,11 +247,11 @@ func TestVersionIsGlobalAndMonotonic(t *testing.T) {
 		last = st.Version
 	}
 
-	vAll := f.set(ScopeAll, page("https://all.example/"))
+	vAll := f.set(ScopeAll, f.page("https://all.example/"))
 	check("set all")
-	f.set(f.gscope("g"), page("https://g.example/"))
+	f.set(f.gscope("g"), f.page("https://g.example/"))
 	check("set group")
-	vDisp := f.set(DisplayScope("a"), page("https://a.example/"))
+	vDisp := f.set(DisplayScope("a"), f.page("https://a.example/"))
 	check("set display")
 	if vDisp <= vAll {
 		t.Fatalf("display version %d not after all version %d", vDisp, vAll)
@@ -367,14 +381,14 @@ func TestSetScopeRejectsUnplayable(t *testing.T) {
 		{"empty playlist", ScopeAll, ScopeInput{Mode: proto.ModePlaylist, PlaylistID: empty}, ErrInvalid},
 		{"no playlist", ScopeAll, ScopeInput{Mode: proto.ModePlaylist}, ErrInvalid},
 		{"unknown playlist", ScopeAll, ScopeInput{Mode: proto.ModePlaylist, PlaylistID: 424242}, ErrNotFound},
-		{"javascript url", ScopeAll, page("javascript:alert(1)"), ErrInvalid},
-		{"file url", ScopeAll, page("file:///etc/passwd"), ErrInvalid},
+		{"no page", ScopeAll, ScopeInput{Mode: proto.ModePage}, ErrInvalid},
+		{"unknown page", ScopeAll, ScopeInput{Mode: proto.ModePage, PageID: 424242}, ErrNotFound},
 		{"blank video", ScopeAll, ScopeInput{Mode: proto.ModeBlank, BlankAssetID: f.readyAsset("v", proto.KindVideo, 3000).ID}, ErrInvalid},
 		{"blank failed", ScopeAll, ScopeInput{Mode: proto.ModeBlank, BlankAssetID: failed.ID}, ErrInvalid},
 		{"unknown mode", ScopeAll, ScopeInput{Mode: "disco"}, ErrInvalid},
 		{"fade too long", ScopeAll, ScopeInput{Mode: proto.ModeBlank, FadeMS: MaxFadeMS + 1}, ErrInvalid},
-		{"unknown display", DisplayScope("ghost"), page("https://x.example/"), ErrNotFound},
-		{"bad key", "everything", page("https://x.example/"), ErrInvalid},
+		{"unknown display", DisplayScope("ghost"), f.page("https://x.example/"), ErrNotFound},
+		{"bad key", "everything", f.page("https://x.example/"), ErrInvalid},
 	}
 	for _, c := range cases {
 		_, err := f.svc.SetScope(f.ctx, c.key, layerFor(c.in), c.in)
@@ -555,7 +569,7 @@ func TestInUsePlaylistProtection(t *testing.T) {
 	}
 
 	// Once nothing plays it, both are allowed.
-	f.set(ScopeAll, page("https://x.example/"))
+	f.set(ScopeAll, f.page("https://x.example/"))
 	f.must(f.svc.RemoveItem(f.ctx, d.Items[0].ID))
 	f.must(f.svc.DeletePlaylist(f.ctx, pid))
 	if _, err := f.svc.GetPlaylist(f.ctx, pid); !errors.Is(err, ErrNotFound) {
@@ -640,7 +654,7 @@ func TestDisplays(t *testing.T) {
 	}
 
 	// Deleting a display removes its override.
-	f.set(DisplayScope("cafe-1"), page("https://x.example/"))
+	f.set(DisplayScope("cafe-1"), f.page("https://x.example/"))
 	f.must(f.svc.DeleteDisplay(f.ctx, "cafe-1"))
 	if _, err := f.svc.GetScope(f.ctx, DisplayScope("cafe-1"), LayerContent); !errors.Is(err, ErrNotFound) {
 		t.Errorf("override survived display delete: %v", err)
@@ -715,14 +729,14 @@ func TestGroups(t *testing.T) {
 	f.must(f.svc.RenameGroup(f.ctx, lobby, "lobby")) // own name, new case: fine
 
 	// Renaming keeps the group's scope: keys use the ID, not the name.
-	f.set(GroupScope(lobby), page("https://lobby.example/"))
+	f.set(GroupScope(lobby), f.page("https://lobby.example/"))
 	f.must(f.svc.RenameGroup(f.ctx, lobby, "Front lobby"))
 	if got := pageOf(f.effective("a")); got != "https://lobby.example/" {
 		t.Errorf("after rename: %s", got)
 	}
 
 	// A scope for a group that does not exist is refused.
-	if _, err := f.svc.SetScope(f.ctx, GroupScope(4242), LayerContent, page("https://x.example/")); !errors.Is(err, ErrNotFound) {
+	if _, err := f.svc.SetScope(f.ctx, GroupScope(4242), LayerContent, f.page("https://x.example/")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown group scope: %v, want ErrNotFound", err)
 	}
 
@@ -755,7 +769,7 @@ func TestOverlappingGroupsMostRecentWins(t *testing.T) {
 	f.display("both", "lobby", "east")
 	f.display("lobby-only", "lobby")
 	f.display("east-only", "east")
-	f.set(ScopeAll, page("https://all.example/"))
+	f.set(ScopeAll, f.page("https://all.example/"))
 
 	want := func(step string, expect map[string]string) {
 		t.Helper()
@@ -766,8 +780,8 @@ func TestOverlappingGroupsMostRecentWins(t *testing.T) {
 		}
 	}
 
-	f.set(f.gscope("lobby"), page("https://lobby.example/"))
-	f.set(f.gscope("east"), page("https://east.example/"))
+	f.set(f.gscope("lobby"), f.page("https://lobby.example/"))
+	f.set(f.gscope("east"), f.page("https://east.example/"))
 	want("east set last", map[string]string{
 		"both":       "https://east.example/",
 		"lobby-only": "https://lobby.example/",
@@ -776,7 +790,7 @@ func TestOverlappingGroupsMostRecentWins(t *testing.T) {
 
 	// Acting on lobby again makes it the most recent for the shared display,
 	// even though east's scope still exists.
-	f.set(f.gscope("lobby"), page("https://lobby-2.example/"))
+	f.set(f.gscope("lobby"), f.page("https://lobby-2.example/"))
 	want("lobby set again", map[string]string{
 		"both":       "https://lobby-2.example/",
 		"lobby-only": "https://lobby-2.example/",
@@ -785,11 +799,11 @@ func TestOverlappingGroupsMostRecentWins(t *testing.T) {
 
 	// The clock is irrelevant: the order is the version counter's.
 	f.now = f.now.Add(-24 * time.Hour)
-	f.set(f.gscope("east"), page("https://east-2.example/"))
+	f.set(f.gscope("east"), f.page("https://east-2.example/"))
 	want("east set with an earlier wall clock", map[string]string{"both": "https://east-2.example/"})
 
 	// A display override still beats every group.
-	f.set(DisplayScope("both"), page("https://both.example/"))
+	f.set(DisplayScope("both"), f.page("https://both.example/"))
 	want("display override", map[string]string{"both": "https://both.example/"})
 	_, _, err := f.svc.ClearScope(f.ctx, DisplayScope("both"), LayerContent)
 	f.must(err)

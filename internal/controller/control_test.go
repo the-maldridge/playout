@@ -115,7 +115,7 @@ func TestPhase6Acceptance(t *testing.T) {
 			t.Errorf("result:\n%s", page)
 		}
 
-		la.control(t, url.Values{"target": {"display:lobby-2"}, "layer": {content}, "action": {"page"}, "url": {dash}})
+		la.control(t, url.Values{"target": {"display:lobby-2"}, "layer": {content}, "action": {"page"}, "page_id": la.pageForm(t, dash)})
 		if st, _ := l2.switched(t); st.Layer != proto.LayerContent || pageOf(st) != dash {
 			t.Errorf("dashboard %+v", st)
 		}
@@ -123,7 +123,7 @@ func TestPhase6Acceptance(t *testing.T) {
 	})
 
 	t.Run("takeover a group: prepare then commit on its players only, at one time, over their content", func(t *testing.T) {
-		page := la.control(t, url.Values{"target": {lobbyKey}, "layer": {intervention}, "action": {"page"}, "url": {news}})
+		page := la.control(t, url.Values{"target": {lobbyKey}, "layer": {intervention}, "action": {"page"}, "page_id": la.pageForm(t, news)})
 		s1, at1 := l1.switched(t)
 		s2, at2 := l2.switched(t)
 		if at1 != at2 || at1 == 0 {
@@ -251,9 +251,8 @@ func TestPhase6Acceptance(t *testing.T) {
 			v    url.Values
 			want string
 		}{
-			"javascript url": {url.Values{"action": {"page"}, "url": {"javascript:alert(1)"}}, "http"},
-			"file url":       {url.Values{"action": {"page"}, "url": {"file:///etc/passwd"}}, "http"},
-			"no url":         {url.Values{"action": {"page"}}, "enter the URL"},
+			"no page":        {url.Values{"action": {"page"}}, "choose a page"},
+			"missing page":   {url.Values{"action": {"page"}, "page_id": {"999"}}, "not found"},
 			"empty playlist": {url.Values{"action": {"playlist"}, "playlist_id": {strconv.Itoa(int(empty.ID))}}, "has no items"},
 			"no playlist":    {url.Values{"action": {"playlist"}}, "choose a playlist"},
 			"unknown action": {url.Values{"action": {"explode"}}, "choose an action"},
@@ -275,10 +274,6 @@ func TestPhase6Acceptance(t *testing.T) {
 			body := webapptest.Body(t, resp)
 			if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, tc.want) {
 				t.Errorf("%s: %d, want 422 with %q", name, resp.StatusCode, tc.want)
-			}
-			// The form keeps what was entered.
-			if u := v.Get("url"); u != "" && !strings.Contains(body, `value="`+u+`"`) {
-				t.Errorf("%s: the URL was not kept", name)
 			}
 		}
 		quiet(l1, l2, c1)

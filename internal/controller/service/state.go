@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,8 +21,7 @@ type ScopeInput struct {
 
 	PlaylistID uint // playlist mode
 
-	PageURL      string // page mode
-	PageNavigate bool   // page mode: full navigation instead of an iframe
+	PageID uint // page mode: a saved page
 
 	BlankAssetID uint // blank mode: image to show; 0 means the fallback graphic
 	BlankBlack   bool // blank mode: black, rather than the fallback graphic
@@ -49,8 +47,8 @@ func checkLayer(layer string) error {
 //
 // Content is a playlist or a page; an intervention may also be blank. It
 // validates everything a display would need: a playlist must exist, have
-// items, and every item's asset must be ready; a page URL must be http(s); a
-// blank image must be a ready image. A playlist's epoch is fixed now, so
+// items, and every item's asset must be ready; a page must be saved; a blank
+// image must be a ready image. A playlist's epoch is fixed now, so
 // every display under the scope, including ones that connect later, plays it
 // in step.
 func (s *Service) SetScope(ctx context.Context, key, layer string, in ScopeInput) (int64, error) {
@@ -62,7 +60,7 @@ func (s *Service) SetScope(ctx context.Context, key, layer string, in ScopeInput
 		return 0, err
 	}
 	if layer == LayerContent && in.Mode == proto.ModeBlank {
-		return 0, invalid("content is a playlist or a URL; blank is an intervention (with nothing set, a display shows the fallback graphic)")
+		return 0, invalid("content is a playlist or a page; blank is an intervention (with nothing set, a display shows the fallback graphic)")
 	}
 	if in.FadeMS < 0 || in.FadeMS > MaxFadeMS {
 		return 0, invalid("fade %dms must be between 0 and %dms", in.FadeMS, MaxFadeMS)
@@ -99,14 +97,18 @@ func (s *Service) SetScope(ctx context.Context, key, layer string, in ScopeInput
 			row.PlaylistID = &id
 			row.EpochMS = s.now().UnixMilli()
 		case proto.ModePage:
-			u := strings.TrimSpace(in.PageURL)
-			if err := proto.ValidatePageURL(u); err != nil {
-				return invalid("%v", err)
+			if in.PageID == 0 {
+				return invalid("no page chosen")
 			}
-			if len(u) > 2048 {
-				return invalid("page url is longer than 2048 bytes")
+			var n int64
+			if err := tx.Model(&models.Page{}).Where("id = ?", in.PageID).Count(&n).Error; err != nil {
+				return err
 			}
-			row.PageURL, row.PageNavigate = u, in.PageNavigate
+			if n == 0 {
+				return fmt.Errorf("page %d: %w", in.PageID, ErrNotFound)
+			}
+			id := in.PageID
+			row.PageID = &id
 		case proto.ModeBlank:
 			if in.BlankBlack && in.BlankAssetID != 0 {
 				return invalid("a blank is black or shows an image, not both")
@@ -460,7 +462,18 @@ func (s *Service) build(tx *gorm.DB, sc models.Scope, fallback *proto.Asset) (pr
 		}
 		st.Playlist = pl
 	case proto.ModePage:
-		st.Page = &proto.Page{URL: sc.PageURL, Navigate: sc.PageNavigate}
+		if sc.PageID == nil {
+			return degrade(errors.New("page scope without a page"))
+		}
+		var p models.Page
+		err := tx.Where("id = ?", *sc.PageID).Take(&p).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return degrade(fmt.Errorf("page %d: %w", *sc.PageID, ErrNotFound))
+		}
+		if err != nil {
+			return proto.State{}, err
+		}
+		st.Page = &proto.Page{URL: p.URL, Navigate: p.Navigate}
 	case proto.ModeBlank:
 		if sc.BlankAssetID != nil {
 			var a models.Asset

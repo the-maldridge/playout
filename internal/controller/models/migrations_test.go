@@ -148,8 +148,13 @@ func TestUpgradeToScopeLayers(t *testing.T) {
 	if r := got["all"]; r.Layer != "content" || r.PlaylistID == nil || *r.PlaylistID != 4 || r.EpochMS != 1700000000000 || r.SetVersion != 3 {
 		t.Errorf("playlist %+v", r)
 	}
-	if r := got["group:2"]; r.Layer != "intervention" || r.PageURL != "https://x.example/" || !r.PageNavigate || r.FadeMS != 900 {
+	if r := got["group:2"]; r.Layer != "intervention" || r.PageID == nil || r.FadeMS != 900 {
 		t.Errorf("page %+v", r)
+	} else {
+		var p Page
+		if err := d.Where("id = ?", *r.PageID).Take(&p).Error; err != nil || p.URL != "https://x.example/" || !p.Navigate || p.Name != "x.example" {
+			t.Errorf("its saved page %+v, %v", p, err)
+		}
 	}
 	if r := got["display:a"]; r.Layer != "intervention" || !r.BlankBlack {
 		t.Errorf("black blank %+v", r)
@@ -158,11 +163,76 @@ func TestUpgradeToScopeLayers(t *testing.T) {
 		t.Errorf("image blank %+v", r)
 	}
 	// Both layers on one key.
-	if err := d.Create(&Scope{Key: "group:2", Layer: "content", Mode: "page", PageURL: "https://dash/"}).Error; err != nil {
+	if err := d.Create(&Scope{Key: "group:2", Layer: "content", Mode: "page", PageID: got["group:2"].PageID}).Error; err != nil {
 		t.Errorf("second layer: %v", err)
 	}
 	if !d.Migrator().HasIndex(&Scope{}, "idx_scopes_playlist_id") || d.Migrator().HasTable("scopes_before_layers") {
 		t.Error("indexes or the old table are wrong")
+	}
+	d.Close()
+	open().Close() // a second boot is a no-op
+}
+
+// TestUpgradeToSavedPages upgrades scopes that kept their own page URL: each
+// distinct URL and flag becomes one saved page, named for its host (made
+// unique), scopes refer to it, and the old columns go.
+func TestUpgradeToSavedPages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := db.New(db.WithPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE `scopes` (`scope_key` text,`layer` text NOT NULL DEFAULT \"content\",`mode` text NOT NULL,`playlist_id` integer,`epoch_ms` integer NOT NULL,`page_url` text,`page_navigate` numeric NOT NULL,`blank_asset_id` integer,`blank_black` numeric NOT NULL DEFAULT false,`fade_ms` integer NOT NULL,`set_version` integer NOT NULL DEFAULT 0,`updated_at` datetime,PRIMARY KEY (`scope_key`,`layer`))",
+		"INSERT INTO scopes (scope_key, layer, mode, epoch_ms, page_url, page_navigate, fade_ms) VALUES " +
+			"('all', 'content', 'page', 0, 'https://dash.example/a', 0, 0), " +
+			"('group:1', 'content', 'page', 0, 'https://dash.example/a', 0, 0), " +
+			"('group:1', 'intervention', 'page', 0, 'https://dash.example/b', 1, 0), " +
+			"('display:x', 'content', 'playlist', 5, '', 0, 0)",
+	} {
+		if err := old.Exec(stmt).Error; err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	old.Close()
+
+	open := func() *db.DB {
+		t.Helper()
+		d, err := db.New(db.WithPath(path), db.WithAutoMigrate(All()...), db.WithMigrations(Migrations()...))
+		if err != nil {
+			t.Fatalf("upgrade: %v", err)
+		}
+		return d
+	}
+	d := open()
+	var pages []Page
+	d.Order("id").Find(&pages)
+	if len(pages) != 2 || pages[0].Name != "dash.example" || pages[0].URL != "https://dash.example/a" || pages[0].Navigate ||
+		pages[1].Name != "dash.example 2" || pages[1].URL != "https://dash.example/b" || !pages[1].Navigate {
+		t.Fatalf("pages %+v", pages)
+	}
+	var rows []Scope
+	d.Order("scope_key, layer").Find(&rows)
+	want := map[string]uint{"all/content": pages[0].ID, "group:1/content": pages[0].ID, "group:1/intervention": pages[1].ID}
+	for _, r := range rows {
+		id, isPage := want[r.Key+"/"+r.Layer]
+		switch {
+		case isPage && (r.PageID == nil || *r.PageID != id):
+			t.Errorf("%s/%s refers to %v, want page %d", r.Key, r.Layer, r.PageID, id)
+		case !isPage && r.PageID != nil:
+			t.Errorf("%s/%s has a page", r.Key, r.Layer)
+		}
+	}
+	if d.Migrator().HasColumn(&Scope{}, "page_url") || d.Migrator().HasColumn(&Scope{}, "page_navigate") {
+		t.Error("old page columns survived")
+	}
+	for _, idx := range []string{"idx_scopes_page_id", "idx_scopes_playlist_id", "idx_scopes_blank_asset_id"} {
+		if !d.Migrator().HasIndex(&Scope{}, idx) {
+			t.Errorf("index %s lost", idx)
+		}
+	}
+	if err := d.Create(&Scope{Key: "display:y", Layer: "content", Mode: "page", PageID: &pages[1].ID}).Error; err != nil {
+		t.Errorf("insert after upgrade: %v", err)
 	}
 	d.Close()
 	open().Close() // a second boot is a no-op

@@ -70,19 +70,20 @@
   <div class="columns is-multiline">
     <div class="column is-half">
       <h2 class="subtitle">Web page</h2>
+      {% if pages %}
       <div class="field">
         <div class="control">
-          <input class="input" name="url" type="url" value="{{ form.URL }}" maxlength="2048"
-                 placeholder="https://dashboard.example.com/" aria-label="URL to show">
+          <div class="select">
+            <select name="page_id" aria-label="Page">
+              {% for c in pages %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+            </select>
+          </div>
         </div>
       </div>
-      <div class="field">
-        <label class="checkbox">
-          <input type="checkbox" name="navigate" value="1"{% if form.Navigate %} checked{% endif %}>
-          The page blocks embedding; use full navigation
-        </label>
-      </div>
       <button class="button is-primary" type="submit" name="action" value="page">Show page</button>
+      {% else %}
+      <p>No pages yet. <a href="/pages/">Add one</a> first.</p>
+      {% endif %}
     </div>
 
     <div class="column is-half">

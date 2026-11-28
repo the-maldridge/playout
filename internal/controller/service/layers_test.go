@@ -38,7 +38,7 @@ func TestLayers(t *testing.T) {
 
 	// Content: a slideshow everywhere, a dashboard on hall.
 	f.setOn(ScopeAll, LayerContent, ScopeInput{Mode: proto.ModePlaylist, PlaylistID: loop})
-	f.setOn(DisplayScope("hall"), LayerContent, page("https://dash.example/"))
+	f.setOn(DisplayScope("hall"), LayerContent, f.page("https://dash.example/"))
 	if st := f.valid("hall"); st.Layer != proto.LayerContent || pageOf(st) != "https://dash.example/" || st.Content != nil {
 		t.Fatalf("hall content %+v", st)
 	}
@@ -49,7 +49,7 @@ func TestLayers(t *testing.T) {
 
 	// A group takeover covers its members, the dashboard display included,
 	// and carries each one's own content.
-	f.setOn(f.gscope("lobby"), LayerIntervention, page("https://news.example/"))
+	f.setOn(f.gscope("lobby"), LayerIntervention, f.page("https://news.example/"))
 	hall := f.valid("hall")
 	if hall.Layer != proto.LayerIntervention || pageOf(hall) != "https://news.example/" ||
 		hall.Content == nil || pageOf(*hall.Content) != "https://dash.example/" {
@@ -129,7 +129,7 @@ func TestLayerValidation(t *testing.T) {
 		in    ScopeInput
 	}{
 		"blank content":   {LayerContent, ScopeInput{Mode: proto.ModeBlank}},
-		"unknown layer":   {"base", page("https://x.example/")},
+		"unknown layer":   {"base", f.page("https://x.example/")},
 		"black and image": {LayerIntervention, ScopeInput{Mode: proto.ModeBlank, BlankBlack: true, BlankAssetID: img.ID}},
 	} {
 		if _, err := f.svc.SetScope(f.ctx, ScopeAll, tc.layer, tc.in); !errors.Is(err, ErrInvalid) {
@@ -184,7 +184,7 @@ func TestFallback(t *testing.T) {
 		}
 	}
 	f.setOn(ScopeAll, LayerIntervention, ScopeInput{Mode: proto.ModeBlank, BlankAssetID: other.ID})
-	f.setOn(ScopeAll, LayerContent, page("https://x.example/"))
+	f.setOn(ScopeAll, LayerContent, f.page("https://x.example/"))
 	if st := f.valid("a"); st.Fallback == nil || st.Content.Fallback != nil {
 		t.Errorf("the fallback belongs on the outer state only: %+v", st)
 	}
@@ -220,8 +220,8 @@ func TestFallback(t *testing.T) {
 func TestBrokenInterventionShowsContent(t *testing.T) {
 	f := newFixture(t)
 	f.display("a", "")
-	f.setOn(ScopeAll, LayerContent, page("https://dash.example/"))
-	f.setOn(ScopeAll, LayerIntervention, page("https://news.example/"))
+	f.setOn(ScopeAll, LayerContent, f.page("https://dash.example/"))
+	f.setOn(ScopeAll, LayerIntervention, f.page("https://news.example/"))
 	f.must(f.svc.db.Model(&models.Scope{}).Where("layer = ?", LayerIntervention).
 		Updates(map[string]any{"mode": proto.ModePlaylist, "playlist_id": 9999}).Error)
 	if st := f.valid("a"); st.Layer != proto.LayerContent || pageOf(st) != "https://dash.example/" {

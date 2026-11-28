@@ -109,19 +109,35 @@ type PlaylistItem struct {
 // TableName pins the table name.
 func (PlaylistItem) TableName() string { return "playlist_items" }
 
+// Page is a saved web page: a URL with a name, shown as a target's content
+// or as an intervention. Scopes refer to it by ID, so a change to its URL
+// reaches every display showing it.
+type Page struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:255;not null;uniqueIndex"`
+	URL  string `gorm:"size:2048;not null"`
+	// Navigate shows the page by navigating the player's window to it
+	// rather than in a frame, for sites that refuse to be framed.
+	Navigate  bool `gorm:"not null;default:false"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TableName pins the table name.
+func (Page) TableName() string { return "pages" }
+
 // Scope is the desired state stored for one layer of one scope key: "all",
 // "group:<group id>", or "display:<display id>". Each key has a content
 // layer (a playlist or a page: what its displays normally show) and an
 // intervention layer (a playlist, page, or blank over the content until
 // cleared). A missing row means that layer of the scope is not set.
 type Scope struct {
-	Key          string `gorm:"column:scope_key;primaryKey;size:80"`
-	Layer        string `gorm:"primaryKey;size:16;not null;default:content"`
-	Mode         string `gorm:"size:16;not null"`
-	PlaylistID   *uint  `gorm:"index"`
-	EpochMS      int64  `gorm:"not null"`
-	PageURL      string `gorm:"size:2048"`
-	PageNavigate bool   `gorm:"not null"`
+	Key        string `gorm:"column:scope_key;primaryKey;size:80"`
+	Layer      string `gorm:"primaryKey;size:16;not null;default:content"`
+	Mode       string `gorm:"size:16;not null"`
+	PlaylistID *uint  `gorm:"index"`
+	EpochMS    int64  `gorm:"not null"`
+	PageID     *uint  `gorm:"index"`
 	// BlankAssetID is a blank's image. When it is nil, the blank shows
 	// the fallback graphic, or black if BlankBlack is set.
 	BlankAssetID *uint `gorm:"index"`
@@ -168,6 +184,7 @@ func All() []any {
 		&Asset{},
 		&Playlist{},
 		&PlaylistItem{},
+		&Page{},
 		&Scope{},
 	}
 }

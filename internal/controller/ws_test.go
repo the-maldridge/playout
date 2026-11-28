@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,9 +156,41 @@ func (la *liveApp) waitOnline(t *testing.T, n int) {
 	}
 }
 
+// savePage returns the ID of the saved page showing u, saving it (named
+// for the URL) on first use.
+func (la *liveApp) savePage(t *testing.T, u string) uint {
+	t.Helper()
+	ps, err := la.svc.ListPages(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.URL == u {
+			return p.ID
+		}
+	}
+	p, err := la.svc.CreatePage(t.Context(), service.PageInput{Name: u, URL: u})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.ID
+}
+
+// pageInput is the scope input showing u, saved as a page.
+func (la *liveApp) pageInput(t *testing.T, u string) service.ScopeInput {
+	t.Helper()
+	return service.ScopeInput{Mode: proto.ModePage, PageID: la.savePage(t, u)}
+}
+
+// pageForm is the control form's page_id value for u, saved as a page.
+func (la *liveApp) pageForm(t *testing.T, u string) []string {
+	t.Helper()
+	return []string{strconv.FormatUint(uint64(la.savePage(t, u)), 10)}
+}
+
 func (la *liveApp) set(t *testing.T, key, page string) {
 	t.Helper()
-	if _, err := la.svc.SetScope(t.Context(), key, service.LayerContent, service.ScopeInput{Mode: proto.ModePage, PageURL: page}); err != nil {
+	if _, err := la.svc.SetScope(t.Context(), key, service.LayerContent, la.pageInput(t, page)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := la.live.PushScope(t.Context(), key); err != nil {
@@ -379,7 +412,7 @@ func TestDisplayEditPushes(t *testing.T) {
 	for _, c := range lobby {
 		gid = gid*10 + uint(c-'0')
 	}
-	if _, err := la.svc.SetScope(t.Context(), service.GroupScope(gid), service.LayerContent, service.ScopeInput{Mode: proto.ModePage, PageURL: "https://lobby.example/"}); err != nil {
+	if _, err := la.svc.SetScope(t.Context(), service.GroupScope(gid), service.LayerContent, la.pageInput(t, "https://lobby.example/")); err != nil {
 		t.Fatal(err)
 	}
 	resp := la.PostFormValues("/displays/east/edit", url.Values{"name": {"East"}, "group_ids": {lobby}, "enabled": {"true"}})

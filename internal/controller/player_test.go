@@ -178,7 +178,7 @@ func TestPlayerAgainstController(t *testing.T) {
 	// A plain push of a page (an edit the hub pushes without a switch)
 	// reaches the screen.
 	if _, err := la.svc.SetScope(t.Context(), "display:lobby-1", service.LayerIntervention,
-		service.ScopeInput{Mode: proto.ModePage, PageURL: "https://news.example/"}); err != nil {
+		la.pageInput(t, "https://news.example/")); err != nil {
 		t.Fatal(err)
 	}
 	la.live.Push("lobby-1")
@@ -214,7 +214,7 @@ func TestPlayerFailureOnDashboard(t *testing.T) {
 	})
 	la.waitOnline(t, 1)
 	la.control(t, url.Values{"target": {"display:lobby-1"}, "layer": {"intervention"}, "action": {"page"},
-		"url": {"https://news.example/"}})
+		"page_id": la.pageForm(t, "https://news.example/")})
 
 	eventually(t, "the failure in status", func() bool {
 		on := la.live.Hub().Online()

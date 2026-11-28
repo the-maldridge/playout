@@ -1,0 +1,49 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Pages · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<h1 class="title">Pages</h1>
+<p class="subtitle is-6">Web pages to show on displays, as content or as an intervention, from the <a href="/control">control page</a>.</p>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not saved.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if pages %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead><tr><th>Name</th><th>URL</th><th>Shown</th><th></th></tr></thead>
+  <tbody>
+    {% for p in pages %}
+    <tr>
+      <td><a href="/pages/{{ p.ID }}">{{ p.Name }}</a></td>
+      <td><a href="{{ p.URL }}" rel="noopener noreferrer" target="_blank">{{ p.URL }}</a></td>
+      <td>{% if p.Navigate %}<span class="tag is-light">full navigation</span>{% else %}<span class="tag is-light">framed</span>{% endif %}</td>
+      <td class="has-text-right"><a class="button is-small" href="/pages/{{ p.ID }}">Edit</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">No pages yet.</div>
+{% endif %}
+
+<hr>
+<h2 class="subtitle">Add a page</h2>
+<div class="columns"><div class="column is-half">
+<form method="post" action="/pages/new" class="block">
+  {{ csrfInput }}
+  {% include "@pages/fields.p2" %}
+  <div class="field">
+    <div class="control"><button class="button is-primary" type="submit">Add page</button></div>
+  </div>
+</form>
+</div></div>
+{% endblock %}

@@ -90,7 +90,7 @@ One Go module, `github.com/the-maldridge/playout`.
 - `internal/controller/{service,hub,media}`: logic with no HTTP; `hub` and
   `media` import no framework packages.
 - `internal/controller/modules/*`: webapp modules (state, displays, ws, media,
-  playlists, control). `ws` owns the one hub (`*ws.Live`). A module that
+  playlists, pages, control). `ws` owns the one hub (`*ws.Live`). A module that
   needs it depends on `"ws"` by name and asserts an interface it declares,
   because `ws` imports `displays`; don't import `modules/ws` from a module
   it depends on.
@@ -115,6 +115,7 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
 | Phase 8: player ↔ controller | DESIGN §6.2, §6.3; NOTES finding 13, Phase 7 deviations (scenes, no shell version check) |
 | Phase 9: takeover and blank end to end | DESIGN §6.5, Phase 9; NOTES failure rules, page checks, full navigation |
 | Phase 10: hardening, docs, packaging | DESIGN Phase 10 |
+| Saved pages; pages in playlists (future) | NOTES "Pages are saved", "Future work" |
 | Any webapp API question | `go doc github.com/the-maldridge/webapp/...` and the package `example_test.go` files; NOTES findings |
 
 ## Invariants

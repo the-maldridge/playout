@@ -1,0 +1,23 @@
+<div class="field">
+  <label class="label" for="name">Name</label>
+  <div class="control">
+    <input class="input" id="name" name="name" type="text" value="{{ form.Name }}" required maxlength="255"
+           placeholder="Sales dashboard">
+  </div>
+</div>
+<div class="field">
+  <label class="label" for="url">URL</label>
+  <div class="control">
+    <input class="input" id="url" name="url" type="url" value="{{ form.URL }}" required maxlength="2048"
+           placeholder="https://dashboard.example.com/">
+  </div>
+  <p class="help">http or https. The displays load it themselves, so it must be reachable from them.</p>
+</div>
+<div class="field">
+  <label class="checkbox">
+    <input type="checkbox" name="navigate" value="1"{% if form.Navigate %} checked{% endif %}>
+    The page blocks embedding; use full navigation
+  </label>
+  <p class="help">Most sites with a sign-in refuse to be framed. With full navigation the display leaves its
+    player page to show this one, with a moment of black on the way in and out.</p>
+</div>

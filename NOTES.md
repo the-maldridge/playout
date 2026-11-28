@@ -315,13 +315,32 @@ deviations from the design, and a log per phase.
     with each action's fields beside it.
   - Blank is marked "intervention only"; as content it is refused with a
     reason.
-  - The web-page column comes first, so Enter in the URL field submits it.
-    A form's default button is its first submit button.
+  - The web-page column comes first. It picks a saved page (below); until
+    saved pages it was a URL field, placed first so that Enter in it
+    submitted the page action.
   - The fade is not on the form; scopes use the default 600 ms.
   - A "Currently set" table lists every set layer, widest target first,
     each with its own Clear button.
   - A separate form at the bottom sets the fallback graphic. Changing it is
     a plain push to every display, not a switch.
+- **Pages are saved, like playlists** (after Phase 10; DESIGN has a URL
+  typed in per takeover).
+  - A page is a name, a URL, and the full-navigation flag
+    (`models.Page`), managed under **Pages**. Control picks one from a
+    list. Scopes refer to it (`scopes.page_id`), so editing a page bumps
+    the version and pushes to the scopes showing it, as a playlist edit
+    does. A page that is showing cannot be deleted.
+  - The players are unchanged: they get the same `proto.Page` as before.
+  - A one-off URL now takes two steps (save it, then show it). That is
+    the trade for pages being reusable and editable in one place.
+  - Upgrade: the `saved-pages` migration turns each distinct URL and flag
+    in the scopes into a page named for its host ("x.example",
+    "x.example 2"), points the scopes at it, and drops the old columns
+    with `ALTER TABLE … DROP COLUMN`. gorm's SQLite `DropColumn` rebuilds
+    the table and loses its indexes. The earlier `scope-layers`
+    migration now re-adds the two columns to its new table, so a database
+    from before layers upgrades through both.
+  - Pages as playlist items are future work (see "Future work").
 - **Only displays whose state changes are switched.** The control module
   resolves each target display's state before and after the write and
   compares them with `proto.SameContent`.
@@ -514,6 +533,32 @@ deviations from the design, and a log per phase.
 - **`proto.SocketURL` and `proto.HTTPBase`** turn a controller URL (http,
   https, ws, or wss, with an optional path prefix) into the socket URL and
   the asset base. The fakeplayer and the `ws` module use `proto.SocketPath`.
+
+## Future work
+
+Ideas agreed with the owner but not scheduled.
+
+- **Web pages as playlist items.** Today a page is a whole state (content
+  or intervention) and a playlist holds only uploaded media. Saved pages
+  made pages first-class in the admin, without this. Letting a playlist
+  mix pages with media needs the following:
+  - **Data and wire:** a playlist item is a media file or a saved page;
+    `proto.PlaylistItem` gains a URL; "ready" ignores page items.
+    `Position` is unchanged, but a page item needs an explicit duration.
+  - **Shell:** a page slide preloads into a hidden sandboxed iframe a few
+    seconds before its slot. If it has not loaded by the cut, the slot
+    shows the fallback graphic, and the timeline never shifts, so the
+    screens stay in sync. It reloads on each lap rather than staying alive,
+    because of the WebKit memory seen in the Phase 10 soak.
+  - **Failure:** a page item fails on its own, reported in `status`, without
+    failing the playlist. The Phase 9 chain works on whole states, so it
+    needs a per-item path.
+  - **Offline:** with no network a page slot shows the fallback graphic, so
+    the "plays from the cache" guarantee holds for the media items only.
+  - **Limit:** only pages that allow framing. Full navigation leaves the
+    shell, which would stop the timeline.
+- **The stale-content bar** (Phase 9, "Deferred"): a notice while a
+  display shows its content because its intervention failed.
 
 ## Framework findings
 
@@ -1587,3 +1632,29 @@ Not done:
 
 Deviations: offline means not reporting, the build targets, deployment
 (see Deviations); framework finding 14.
+
+### Saved pages (after Phase 10)
+
+Built:
+- `models.Page` and `scopes.page_id`, replacing the scope's own URL and
+  flag; the `saved-pages` migration (see Deviations, "Pages are saved").
+- `service`: `CreatePage`, `UpdatePage` (bumps the version), `DeletePage`
+  (refused while showing), `GetPage`, `ListPages`, `PageScopes`.
+  `SetScope` takes `PageID`; `build` loads the page and degrades to the
+  fallback if it is gone.
+- `modules/pages`: list and add, edit (pushes to the scopes showing it),
+  delete; nav entry after Playlists.
+- Control: a page select in place of the URL field and checkbox; the
+  "Currently set" table shows the page's name and URL.
+
+Verified:
+- Service tests (validation, edits reaching effective states under a new
+  version, delete refused in use, a missing page degrading), migration
+  tests (from one state per key, and from layers with URLs in the scopes;
+  indexes kept; a second boot is a no-op), and `TestPagesUI` (forms,
+  rejected input kept, shown from Control on a fake player, an edit
+  pushed to it, delete refused then done, admin and CSRF guards).
+- A dev controller driven over HTTP, and the Pages, edit and Control
+  pages rendered in Chromium.
+
+Not done: pages as playlist items (Future work).

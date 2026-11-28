@@ -1,10 +1,10 @@
 // Package control is the operator's control page. A target (every display,
 // a group, or one display) has two layers:
 //
-//   - content, what its displays normally show: a playlist or a web page
-//     (a dashboard, say);
-//   - an intervention over the content until cleared: a playlist, a web
-//     page, or blank.
+//   - content, what its displays normally show: a playlist or a saved web
+//     page (a dashboard, say);
+//   - an intervention over the content until cleared: a playlist, a saved
+//     web page, or blank.
 //
 // Any intervention that applies to a display beats any content. Each action
 // stores the layer through the service, switches the displays whose state
@@ -149,8 +149,7 @@ type form struct {
 	Target   string
 	Layer    string
 	Action   string
-	URL      string
-	Navigate bool
+	Page     string // a saved page's ID
 	Playlist string
 	Blank    string // "" for the fallback graphic, BlankBlack, or an asset ID
 	Fallback string // "" for black, or an asset ID
@@ -228,6 +227,22 @@ func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
 		plChoices = append(plChoices, choice{Value: v, Label: p.Name, Selected: f.Playlist == v})
 	}
 
+	pages, err := m.svc.ListPages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pageNames := map[uint]string{}
+	var pageChoices []choice
+	for _, p := range pages {
+		detail := p.Name + " (" + p.URL + ")"
+		if p.Navigate {
+			detail = p.Name + " (" + p.URL + ", full navigation)"
+		}
+		pageNames[p.ID] = detail
+		v := strconv.FormatUint(uint64(p.ID), 10)
+		pageChoices = append(pageChoices, choice{Value: v, Label: p.Name, Selected: f.Page == v})
+	}
+
 	assets, err := m.svc.ListAssets(ctx)
 	if err != nil {
 		return nil, err
@@ -260,19 +275,19 @@ func (m *module) context(ctx context.Context, f form) (webapp.Context, error) {
 	}
 	rows := make([]scopeRow, 0, len(scopes))
 	for _, sc := range scopes {
-		rows = append(rows, describe(sc, labels, plNames, assetNames))
+		rows = append(rows, describe(sc, labels, plNames, pageNames, assetNames))
 	}
 	sortScopes(rows)
 
 	return webapp.Context{
 		"form": f, "all": all, "groups": gs, "displays": ds,
-		"playlists": plChoices, "blanks": blanks, "fallbacks": fallbacks,
+		"playlists": plChoices, "pages": pageChoices, "blanks": blanks, "fallbacks": fallbacks,
 		"fallbackName": fallbackName, "scopes": rows, "targetLabels": labels,
 		"blankBlack": BlankBlack,
 	}, nil
 }
 
-func describe(sc models.Scope, labels map[string]string, plNames, assetNames map[uint]string) scopeRow {
+func describe(sc models.Scope, labels map[string]string, plNames, pageNames, assetNames map[uint]string) scopeRow {
 	row := scopeRow{
 		Key: sc.Key, Target: labels[sc.Key], Layer: sc.Layer, Mode: sc.Mode,
 		Updated: sc.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
@@ -286,9 +301,8 @@ func describe(sc models.Scope, labels map[string]string, plNames, assetNames map
 			row.Detail = plNames[*sc.PlaylistID]
 		}
 	case proto.ModePage:
-		row.Detail = sc.PageURL
-		if sc.PageNavigate {
-			row.Detail += " (full navigation)"
+		if sc.PageID != nil {
+			row.Detail = pageNames[*sc.PageID]
 		}
 	case proto.ModeBlank:
 		switch {
@@ -329,8 +343,8 @@ func (m *module) act(w http.ResponseWriter, r *http.Request) error {
 	}
 	get := func(k string) string { return strings.TrimSpace(vals.Get(k)) }
 	f := form{
-		Target: get("target"), Layer: get("layer"), Action: get("action"), URL: get("url"),
-		Navigate: vals.Get("navigate") != "", Playlist: get("playlist_id"),
+		Target: get("target"), Layer: get("layer"), Action: get("action"),
+		Page: get("page_id"), Playlist: get("playlist_id"),
 		Blank: get("blank_asset_id"), Fallback: get("fallback_asset_id"),
 	}
 
@@ -375,10 +389,11 @@ func (m *module) apply(ctx context.Context, f form) (result, error) {
 	var in service.ScopeInput
 	switch f.Action {
 	case ActionPage:
-		if f.URL == "" {
-			return res, inputError("enter the URL to show")
+		id, err := strconv.ParseUint(f.Page, 10, 32)
+		if err != nil || id == 0 {
+			return res, inputError("choose a page to show")
 		}
-		in = service.ScopeInput{Mode: proto.ModePage, PageURL: f.URL, PageNavigate: f.Navigate}
+		in = service.ScopeInput{Mode: proto.ModePage, PageID: uint(id)}
 	case ActionPlaylist:
 		id, err := strconv.ParseUint(f.Playlist, 10, 32)
 		if err != nil || id == 0 {

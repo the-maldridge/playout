@@ -246,13 +246,16 @@ is showing, its pending downloads, and its last error.
 
 ## Operating
 
-- **Control** sets what a display or group shows: a playlist, a web page,
-  or blank, as its content or as an override (an intervention) on top of
-  it. **Clear layer** ends an override; the content comes back at the point its
-  schedule has reached.
+- **Pages** holds the web pages displays can show, each a name and a URL.
+  Editing one changes it on every display showing it.
+- **Control** sets what a display or group shows: a playlist, a saved
+  page, or blank, as its content or as an override (an intervention) on
+  top of it. **Clear layer** ends an override; the content comes back at
+  the point its schedule has reached.
 - A page that refuses to be framed (most sites with a login) needs **The
-  page blocks embedding; use full navigation**. The players check the page before showing it and
-  fall back if it cannot be shown.
+  page blocks embedding; use full navigation** ticked on the page. The
+  players check a page before showing it and fall back if it cannot be
+  shown.
 - If an override cannot be shown, the display stays on its content; if
   content cannot be shown, the fallback graphic. Displays retry after
   30 s, backing off to 5 min, and the Displays page says why.

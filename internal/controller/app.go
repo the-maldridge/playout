@@ -19,6 +19,7 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/modules/control"
 	"github.com/the-maldridge/playout/internal/controller/modules/displays"
 	mediamod "github.com/the-maldridge/playout/internal/controller/modules/media"
+	"github.com/the-maldridge/playout/internal/controller/modules/pages"
 	"github.com/the-maldridge/playout/internal/controller/modules/playlists"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
 	"github.com/the-maldridge/playout/internal/controller/modules/ws"
@@ -77,6 +78,7 @@ func WebOptions(cfg Config) []webapp.Option {
 				FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe, MaxUploadBytes: cfg.UploadLimit(),
 			}),
 			playlists.Module(),
+			pages.Module(),
 			control.Module(control.Options{}),
 		),
 	}
