@@ -35,11 +35,8 @@ type liveApp struct {
 
 func newLiveApp(t *testing.T) *liveApp {
 	t.Helper()
-	opts := append(WebOptions(Config{DataDir: t.TempDir()}),
+	a := newTestAppWith(t, Config{DataDir: t.TempDir()},
 		webapp.WithTimeouts(webapp.Timeouts{ReadHeaderTimeout: serverTimeout, ReadTimeout: serverTimeout, WriteTimeout: serverTimeout}))
-	a := webapptest.NewApp(t, opts...)
-	a.InstallAuth()
-	Routes(a.App)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

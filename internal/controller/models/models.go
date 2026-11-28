@@ -66,6 +66,10 @@ type Asset struct {
 	Name   string  `gorm:"size:255;not null"`
 	Status string  `gorm:"size:16;not null;index"`
 	Error  string  `gorm:"size:1024"`
+	// SourceSHA256 is the hash of the file as uploaded. For images it
+	// equals SHA256; for videos SHA256 is the transcoded file's. A repeat
+	// upload is recognised by it before any transcoding.
+	SourceSHA256 *string `gorm:"column:source_sha256;size:64;index"`
 	// UploadKey is the blob key of the original upload while it is being
 	// processed.
 	UploadKey string `gorm:"size:255"`

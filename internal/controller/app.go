@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
 	"github.com/the-maldridge/playout/internal/controller/modules/displays"
+	mediamod "github.com/the-maldridge/playout/internal/controller/modules/media"
+	"github.com/the-maldridge/playout/internal/controller/modules/playlists"
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
 	"github.com/the-maldridge/playout/internal/controller/modules/ws"
 	"github.com/the-maldridge/playout/internal/controller/service"
@@ -58,10 +61,19 @@ func WebOptions(cfg Config) []webapp.Option {
 		webapp.WithTemplates(TemplateNamespace, Templates()),
 		webapp.WithComponent(models.All()...),
 		webapp.WithDBOptions(db.WithMigrations(models.Migrations()...)),
+		// The framework's body limit is global. It is raised to the upload
+		// limit here, and limitBodies (installed by Routes) puts every route
+		// except the upload back at the framework default.
+		webapp.WithMaxBodyBytes(uploadBodyLimit(cfg.UploadLimit())),
 		webapp.WithModule(
 			state.Module(),
 			ws.Module(),
 			displays.Module(),
+			mediamod.Module(mediamod.Options{
+				Dir: cfg.MediaDir(), WorkDir: filepath.Join(cfg.WorkDir(), "ingest"),
+				FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe, MaxUploadBytes: cfg.UploadLimit(),
+			}),
+			playlists.Module(),
 		),
 	}
 }
@@ -135,11 +147,17 @@ func bootstrap(ctx context.Context, svc *auth.Service, cfg Config) error {
 	return nil
 }
 
-// Routes registers the application-level routes: the home page and sign in
-// and out. Feature routes belong to modules.
+// Routes registers the application-level routes, the home page and sign in
+// and out, and installs the per-route body limits. Feature routes belong to
+// modules.
 //
-// Call it after authentication is installed.
+// Call it once, after authentication is installed.
 func Routes(a *webapp.App) {
+	if v, ok := a.Module(mediamod.Name); ok {
+		a.Handler = limitBodies(a.Handler, mediamod.UploadPath, uploadBodyLimit(v.(*mediamod.Library).MaxUploadBytes()))
+	} else {
+		a.Handler = limitBodies(a.Handler, "", 0)
+	}
 	a.Route("/", func(r webapp.Router) {
 		r.Get("/", r.Public(home(a)))
 		r.Get("/login", r.Public(loginPage(a)))
@@ -265,4 +283,30 @@ func dashboard(ctx context.Context, a *webapp.App) ([]statusRow, int, error) {
 		rows = append(rows, row)
 	}
 	return rows, online, nil
+}
+
+// uploadBodyLimit is the request limit for an upload of maxFile bytes: the
+// file plus room for the multipart framing and the CSRF field.
+func uploadBodyLimit(maxFile int64) int64 { return maxFile + 1<<20 }
+
+// limitBodies bounds request bodies per route. The framework's own limit is
+// global and has been raised to the upload limit, so without this every
+// form would accept an upload-sized body. That matters before
+// authentication: the CSRF check parses the body of any POST that carries a
+// CSRF cookie, and a URL-encoded body is read into memory whole.
+//
+// Only POSTs to uploadPath get uploadLimit; every other state-changing
+// request gets the framework's default.
+func limitBodies(next http.Handler, uploadPath string, uploadLimit int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			limit := webapp.DefaultMaxBodyBytes
+			if uploadPath != "" && r.Method == http.MethodPost && r.URL.Path == uploadPath {
+				limit = uploadLimit
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }

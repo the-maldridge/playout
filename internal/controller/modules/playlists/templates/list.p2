@@ -1,0 +1,47 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Playlists · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<h1 class="title">Playlists</h1>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not saved.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="/playlists/new" class="block">
+  {{ csrfInput }}
+  <div class="field has-addons">
+    <div class="control is-expanded">
+      <input class="input" name="name" type="text" value="{{ newName }}" required maxlength="255"
+             placeholder="New playlist name, e.g. Lobby loop" aria-label="New playlist name">
+    </div>
+    <div class="control">
+      <button class="button is-primary" type="submit">Create playlist</button>
+    </div>
+  </div>
+</form>
+
+{% if playlists %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead><tr><th>Name</th><th></th></tr></thead>
+  <tbody>
+    {% for p in playlists %}
+    <tr>
+      <td><a href="/playlists/{{ p.ID }}">{{ p.Name }}</a></td>
+      <td class="has-text-right"><a class="button is-small" href="/playlists/{{ p.ID }}">Edit</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">No playlists yet.</div>
+{% endif %}
+{% endblock %}

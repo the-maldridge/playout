@@ -145,6 +145,10 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   `*service.Service` through `state.From(scope)`.
 - Identities are trimmed and lower-cased. Display IDs are stored lower case.
 - Never disable CSRF. Forms render `{{ csrfInput }}`.
+- **Request bodies are 1 MiB except `POST /media/upload`.** The framework
+  limit is global and raised for uploads; `limitBodies` (installed by
+  `Routes`) lowers it again everywhere else. A new upload route must be
+  added there, not by raising the default.
 - Logic with no HTTP (service, hub, media) stays framework-free and
   unit-tested directly.
 

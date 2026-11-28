@@ -126,6 +126,16 @@ func (s *Service) DeletePlaylist(ctx context.Context, id uint) error {
 	})
 }
 
+// PlaylistScopes returns the keys of the scopes playing a playlist, so a
+// change to it can be pushed to the displays they cover.
+func (s *Service) PlaylistScopes(ctx context.Context, id uint) ([]string, error) {
+	var keys []string
+	err := s.db.WithContext(ctx).Model(&models.Scope{}).
+		Where("mode = ? AND playlist_id = ?", proto.ModePlaylist, id).
+		Order("scope_key").Pluck("scope_key", &keys).Error
+	return keys, err
+}
+
 // ListPlaylists returns every playlist ordered by name.
 func (s *Service) ListPlaylists(ctx context.Context) ([]models.Playlist, error) {
 	var out []models.Playlist

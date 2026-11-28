@@ -1,0 +1,160 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}{{ playlist.Name }} · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/playlists/">Playlists</a></li>
+    <li class="is-active"><a href="#" aria-current="page">{{ playlist.Name }}</a></li>
+  </ul>
+</nav>
+
+<div class="level">
+  <div class="level-left">
+    <h1 class="title level-item">{{ playlist.Name }}</h1>
+  </div>
+  <div class="level-right">
+    <p class="level-item has-text-grey">
+      {{ items|length }} item{% if items|length != 1 %}s{% endif %}, {{ total }} s per loop
+      {% if playing %} · <span class="tag is-info is-light">playing on {{ playing }} scope{% if playing != 1 %}s{% endif %}</span>{% endif %}
+    </p>
+  </div>
+</div>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not saved.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if items %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped">
+  <thead>
+    <tr><th>#</th><th></th><th>Media</th><th>Seconds and fit</th><th>Order</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for it in items %}
+    <tr>
+      <td>{{ forloop.Counter }}</td>
+      <td>
+        {% if it.File and it.Kind == "image" %}<img src="/media/{{ it.File }}" alt="" loading="lazy" width="96">
+        {% elif it.Kind == "video" %}<span class="tag is-dark">video</span>{% endif %}
+      </td>
+      <td>
+        {{ it.Name }}
+        {% if it.Length %}<br><span class="is-size-7 has-text-grey">video is {{ it.Length }}</span>{% endif %}
+        {% if it.NotReady %}<br><span class="tag is-danger is-light">media missing</span>{% endif %}
+      </td>
+      <td>
+        <form method="post" action="{{ base }}/items/{{ it.ID }}/edit">
+          {{ csrfInput }}
+          <div class="field has-addons">
+            <div class="control">
+              <input class="input is-small" name="seconds" type="number" min="1" max="86400" step="0.1"
+                     value="{{ it.Seconds }}" required aria-label="Seconds on screen" size="6">
+            </div>
+            <div class="control">
+              <div class="select is-small">
+                <select name="fit" aria-label="Fit">
+                  <option value="cover"{% if it.Fit == "cover" %} selected{% endif %}>cover</option>
+                  <option value="contain"{% if it.Fit == "contain" %} selected{% endif %}>contain</option>
+                </select>
+              </div>
+            </div>
+            <div class="control"><button class="button is-small" type="submit">Save</button></div>
+          </div>
+        </form>
+      </td>
+      <td>
+        <div class="buttons are-small">
+          <form method="post" action="{{ base }}/items/{{ it.ID }}/move">
+            {{ csrfInput }}<input type="hidden" name="dir" value="up">
+            <button class="button" type="submit"{% if it.First %} disabled{% endif %} aria-label="Move up">↑</button>
+          </form>
+          <form method="post" action="{{ base }}/items/{{ it.ID }}/move">
+            {{ csrfInput }}<input type="hidden" name="dir" value="down">
+            <button class="button" type="submit"{% if it.Last %} disabled{% endif %} aria-label="Move down">↓</button>
+          </form>
+        </div>
+      </td>
+      <td class="has-text-right">
+        <form method="post" action="{{ base }}/items/{{ it.ID }}/remove">
+          {{ csrfInput }}
+          <button class="button is-small is-danger is-light" type="submit">Remove</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">This playlist is empty. Add media below.</div>
+{% endif %}
+
+<div class="box">
+  <h2 class="subtitle">Add media</h2>
+  {% if assets %}
+  <form method="post" action="{{ base }}/items">
+    {{ csrfInput }}
+    <div class="field is-grouped is-grouped-multiline">
+      <div class="control">
+        <div class="select">
+          <select name="asset_id" required aria-label="Media">
+            {% for a in assets %}<option value="{{ a.ID }}">{{ a.Label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="control">
+        <input class="input" name="seconds" type="number" min="1" max="86400" step="0.1"
+               placeholder="seconds" aria-label="Seconds on screen" size="8">
+      </div>
+      <div class="control">
+        <div class="select">
+          <select name="fit" aria-label="Fit">
+            <option value="cover" selected>cover</option>
+            <option value="contain">contain</option>
+          </select>
+        </div>
+      </div>
+      <div class="control"><button class="button is-primary" type="submit">Add</button></div>
+    </div>
+    <p class="help">Leave seconds empty for the default: {{ defaultImage }} s for an image, the whole video for a video.
+      "Cover" fills the screen and may crop; "contain" shows everything and may letterbox.</p>
+  </form>
+  {% else %}
+  <p>No ready media. <a href="/media/">Upload some</a> first.</p>
+  {% endif %}
+</div>
+
+<div class="columns">
+  <div class="column">
+    <h2 class="subtitle">Rename</h2>
+    <form method="post" action="{{ base }}/rename">
+      {{ csrfInput }}
+      <div class="field has-addons">
+        <div class="control is-expanded">
+          <input class="input" name="name" type="text" value="{{ name }}" required maxlength="255" aria-label="Name">
+        </div>
+        <div class="control"><button class="button" type="submit">Rename</button></div>
+      </div>
+    </form>
+  </div>
+  <div class="column">
+    <h2 class="subtitle">Delete</h2>
+    {% if playing %}
+    <p>This playlist is playing; stop it on the control page before deleting it.</p>
+    {% else %}
+    <form method="post" action="{{ base }}/delete">
+      {{ csrfInput }}
+      <button class="button is-danger" type="submit">Delete {{ playlist.Name }}</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

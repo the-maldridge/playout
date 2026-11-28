@@ -164,6 +164,52 @@ deviations from the design, and a log per phase.
   every optional timestamp is. Phase 3's display list passed `LastSeen`
   straight to it; that only went unnoticed because nothing set `LastSeen`
   before Phase 4.
+- **Media storage layout (Phase 5).** One `webapp/blob` file store at
+  `DATA_DIR/media`. DESIGN has `DATA_DIR/assets/<sha256>.<ext>`.
+  - Finished assets are `assets/<sha256>.<ext>`.
+  - Uploads waiting for the worker are `uploads/<random>`. They are deleted
+    once processed, whether the asset ends ready or failed.
+  - Transcode scratch is `DATA_DIR/tmp/ingest`.
+  - The URL is still `/media/<sha256>.<ext>`, as DESIGN says.
+- **Deduplication also matches the uploaded bytes.** A transcoded MP4's hash
+  is not stable across ffmpeg versions, so a repeat video upload could not
+  be caught by the output hash alone.
+  - `Asset.SourceSHA256` records the hash of the uploaded file; for an image
+    it equals `SHA256`.
+  - The worker checks it before transcoding, so a repeat video upload costs
+    no transcode. The duplicate's processing row is deleted and the existing
+    asset kept.
+- **Transcode arguments** add two things to DESIGN's:
+  - `-map 0:v:0 -map 0:a:0?`, so a file with several streams yields one
+    video and, if present, one audio track;
+  - an even height (`min(1080, trunc(ih/2)*2)`), which yuv420p requires; an
+    odd-sized source otherwise fails.
+  - Without ffmpeg, an upload that is not a JPEG, PNG, or WebP ends failed
+    with a message naming the detected type and `PLAYOUT_FFMPEG`.
+- **Per-route body limits.** The framework's `MaxBodyBytes` is global
+  (finding 11).
+  - `WebOptions` raises it to the upload limit (`PLAYOUT_MAX_UPLOAD_BYTES`,
+    default 1 GiB, plus 1 MiB of framing).
+  - `Routes` wraps `a.Handler` in `limitBodies`, which puts every POST, PUT,
+    and PATCH back at `webapp.DefaultMaxBodyBytes`, except `POST
+    /media/upload`.
+  - Without it, an anonymous client sending any CSRF cookie could make the
+    server read a gigabyte of URL-encoded form into memory, because the CSRF
+    check parses the body before authentication.
+- **TMPDIR is set by `cmd/controller`** to `DATA_DIR/tmp/spool` when the
+  environment leaves it unset. The CSRF check's `ParseMultipartForm` spools
+  upload files to `os.TempDir`, and `/tmp` is often tmpfs, which would hold
+  a video upload in RAM. `controller.New` does not do this, so tests keep
+  using their own temp directories.
+- **Playlist durations are entered in seconds** (decimals allowed) and
+  stored in milliseconds. An empty duration when adding means the default:
+  8 s for an image and the video's length for a video.
+- **A playlist edit pushes** to every scope playing it
+  (`Service.PlaylistScopes`, then `ws.Live.PushScope`). Renaming does not,
+  because the name is not part of the state.
+- **`GOWORK=off` no longer builds.** Phase 5 imports `webapp/blob`, which is
+  on webapp's `master` (`1a9466f`) but in no release yet. Bump `go.mod` when
+  webapp is tagged.
 
 ## Framework findings
 
@@ -368,6 +414,20 @@ per token", but nothing in webapp or authware writes it (checked at
 webapp `1a9466f`). So the display list's "used …" line never appears. That
 is harmless, and the template already copes with nil. The fix belongs in the
 framework; it has not been made here.
+
+### 11. Gap: the request body limit is global
+
+`WithMaxBodyBytes` sets one limit for every route, and there is no per-route
+option. An application with one upload route has to choose between:
+- a limit too small for uploads;
+- an upload-sized limit on every form. The CSRF middleware parses the body
+  of any POST that carries a CSRF cookie, before authentication, so this
+  limit applies to anonymous clients.
+
+playout raises the global limit and wraps `a.Handler` to lower it again
+(see Deviations). A per-route limit, or `blob.PutHandler` owning its own
+limit, would remove the wrapper. Relatedly, the CSRF check's multipart
+parse spools to `os.TempDir`, not to a directory the blob service chooses.
 
 ## Phase log
 
@@ -648,3 +708,87 @@ Deviations: the hub API, coalescing pushes, close codes, hello matching,
 revocation closing sockets, module wiring, the fakeplayer package, and
 timestamps formatted in Go (see Deviations). Findings: 7 (deadlines verified),
 9 (`SignIn` groups are session-only), and 10 (`LastUsedAt` gap).
+
+### Phase 5: media ingest and playlists
+
+Built:
+- `internal/controller/media` (no framework imports):
+  - `Processor`: images (JPEG, PNG, WebP, 25 MB at most) are copied to
+    `assets/<sha>.<ext>`;
+  - videos are probed, transcoded to H.264/AAC MP4 with faststart, and
+    measured with ffprobe;
+  - deduplication by source and output hash;
+  - failures carry an operator-facing message.
+  - `Worker`: a sequential queue; the module re-queues processing rows at
+    start.
+- `modules/media`:
+  - `/media/` lists assets with thumbnails, kind, length, size, and status
+    (with the error), and refreshes every 3 s while anything is processing;
+  - the multipart upload, up to 10 files, goes through `blob.PutHandler`;
+  - delete, refused with 422 while an asset is used or processing;
+  - `GET /media/{sha}.{ext}` for a display token or an admin session. Only
+    ready assets whose extension matches are served, with Range support, the
+    sha256 ETag, `nosniff`, and immutable caching.
+- `modules/playlists`:
+  - list and create; rename and delete (delete refused while playing);
+  - add from ready assets, with optional seconds and a fit;
+  - edit seconds and fit; move up and down; remove;
+  - every item route checks the item belongs to the playlist in the path;
+  - changes push to the displays playing the playlist.
+- Config: `PLAYOUT_MAX_UPLOAD_BYTES`, `MediaDir`, `WorkDir`, the
+  `limitBodies` wrapper, and TMPDIR in `cmd/controller`.
+- Service: `Asset.SourceSHA256`, `AdoptDuplicateSource`, and
+  `PlaylistScopes`. `FailAsset` clears the upload key, and `DeleteAsset`
+  refuses processing assets.
+
+Verified:
+- `media` package tests, run with `-race`:
+  - image dedupe; oversized image;
+  - video without ffmpeg fails with the explanation;
+  - video with ffmpeg: a 321x241 source becomes h264 yuv420p at height
+    240, about 2000 ms, and a repeat is deduplicated before any transcode;
+  - not media; a missing upload; the worker.
+- Controller integration tests:
+  - `TestUploadImageAndVideo`: a JPEG and an MP4 become ready with `Kind`,
+    `Ext`, and `DurMS`; the path is stripped from the filename; a repeat
+    upload adds nothing; the page renders a thumbnail and the length. It
+    skips with a message when ffmpeg is missing.
+  - `TestUploadWithoutFFmpeg`: the image is ready, the video failed with
+    "video uploads need ffmpeg", and the page shows it.
+  - `TestMediaServing`:
+    - a Range request gives 206 with the right bytes, `Content-Range`, the
+      type, `nosniff`, cache headers, and the ETag;
+    - a display's bearer token alone gets the whole file;
+    - wrong extension, unknown hash, upload key, traversal, and non-asset
+      names give 404;
+    - anonymous gets 401.
+  - `TestDeleteMedia`: an in-use asset gives 422; a free one is deleted and
+    no longer served.
+  - `TestBodyLimits`: a 4 MiB form is refused after at most 1 MiB is read,
+    both as an admin and anonymously with a forged CSRF cookie. An upload
+    over `MaxUploadBytes` is refused and leaves no asset.
+  - `TestUploadOverOneMiB`: a 3 MiB upload goes through.
+  - `TestPlaylistEditing`:
+    - add three items (default 8 s, 5.5 s, 3 s), move, remove, and edit;
+      the page renders them in order and the stored playlist matches;
+    - bad seconds, fit, asset, and direction give 422 with reasons;
+    - an item of another playlist gives 404;
+    - a missing CSRF token gives 403.
+  - `TestPlaylistChangePushes`: adding an item to a playing playlist pushes
+    the two-item state to a connected fake player.
+- Mutation check: removing the `MaxBytesReader` from `limitBodies` fails
+  `TestBodyLimits`; the server then read all 4 MiB in both cases.
+- Real binary with a scratch data dir:
+  - TMPDIR was set to `data/tmp/spool`;
+  - a curl upload of a JPEG and an MPEG-4 AVI gave two ready assets, the
+    video transcoded to h264 640x360 yuv420p and shown as 0:03;
+  - `uploads/` was empty afterwards;
+  - `Range: bytes=0-15` gave 206 with the `ftyp` box;
+  - a repeat upload added no asset;
+  - a playlist with both items showed 8 s and 3 s, 11 s per loop.
+- `make all` and `go test -race ./...` pass. `GOWORK=off` does not build
+  until webapp releases `blob` (see Deviations).
+
+Deviations: the storage layout, source-hash deduplication, transcode
+arguments, per-route body limits, TMPDIR, seconds in forms, playlist pushes,
+and `GOWORK=off` (see Deviations). Finding: 11 (the global body limit).

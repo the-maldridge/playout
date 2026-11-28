@@ -1,0 +1,84 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Media · {{ siteTitle }}{% endblock %}
+
+{% block head %}{% if processing %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+
+{% block content %}
+<h1 class="title">Media</h1>
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">That was not done.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if uploaded %}
+<div class="notification is-success is-light" role="status">
+  {{ uploaded }} file{% if uploaded != 1 %}s{% endif %} uploaded. Processing runs in the background; this page refreshes until it is done.
+</div>
+{% endif %}
+
+<div class="box">
+<form method="post" action="/media/upload" enctype="multipart/form-data">
+  {{ csrfInput }}
+  <div class="field">
+    <label class="label" for="files">Upload images or videos</label>
+    <div class="control">
+      <input class="input" id="files" name="files" type="file" multiple required
+             accept="image/jpeg,image/png,image/webp,video/*">
+    </div>
+    <p class="help">
+      JPEG, PNG, or WebP images up to {{ maxImage }}, or videos (transcoded to 1080p H.264).
+      Up to {{ maxFiles }} files and {{ maxUpload }} per upload. Uploading a file that is already in the library reuses it.
+    </p>
+  </div>
+  <div class="control">
+    <button class="button is-primary" type="submit">Upload</button>
+  </div>
+</form>
+</div>
+
+{% if assets %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-hoverable">
+  <thead>
+    <tr><th></th><th>Name</th><th>Kind</th><th>Length</th><th>Size</th><th>Status</th><th>Added</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for a in assets %}
+    <tr>
+      <td>
+        {% if a.File and a.Kind == "image" %}<img src="/media/{{ a.File }}" alt="" loading="lazy" width="96">
+        {% elif a.File %}<span class="tag is-dark">video</span>{% endif %}
+      </td>
+      <td>{% if a.File %}<a href="/media/{{ a.File }}">{{ a.Name }}</a>{% else %}{{ a.Name }}{% endif %}</td>
+      <td>{{ a.Kind }}</td>
+      <td>{{ a.Duration }}</td>
+      <td>{{ a.Size }}</td>
+      <td>
+        {% if a.Status == "ready" %}<span class="tag is-success is-light">ready</span>
+        {% elif a.Status == "processing" %}<span class="tag is-info is-light">processing</span>
+        {% else %}<span class="tag is-danger is-light">failed</span><br><span class="is-size-7">{{ a.Error }}</span>{% endif %}
+      </td>
+      <td class="is-size-7">{{ a.Added }}</td>
+      <td class="has-text-right">
+        {% if a.Status != "processing" %}
+        <form method="post" action="/media/{{ a.ID }}/delete">
+          {{ csrfInput }}
+          <button class="button is-small is-danger is-light" type="submit">Delete</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">No media yet.</div>
+{% endif %}
+{% endblock %}

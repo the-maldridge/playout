@@ -28,16 +28,24 @@ func (s *Service) CreateAsset(ctx context.Context, name, uploadKey string) (*mod
 
 // FinishedAsset describes a processed asset's stored file.
 type FinishedAsset struct {
-	SHA256 string
-	Kind   string
-	Ext    string
-	Bytes  int64
-	DurMS  int64
+	SHA256       string // of the stored file
+	SourceSHA256 string // of the upload; empty means the same as SHA256
+	Kind         string
+	Ext          string
+	Bytes        int64
+	DurMS        int64
+}
+
+func validSHA(sum string) bool {
+	return len(sum) == 64 && strings.Trim(sum, "0123456789abcdef") == ""
 }
 
 func (f FinishedAsset) validate() error {
-	if len(f.SHA256) != 64 || strings.Trim(f.SHA256, "0123456789abcdef") != "" {
+	if !validSHA(f.SHA256) {
 		return invalid("sha256 %q is not 64 lower-case hex digits", f.SHA256)
+	}
+	if f.SourceSHA256 != "" && !validSHA(f.SourceSHA256) {
+		return invalid("source sha256 %q is not 64 lower-case hex digits", f.SourceSHA256)
 	}
 	switch f.Kind {
 	case proto.KindImage, proto.KindVideo:
@@ -80,8 +88,11 @@ func (s *Service) FinishAsset(ctx context.Context, id uint, f FinishedAsset) (a 
 		if err := tx.Where("id = ?", id).Take(&row).Error; err != nil {
 			return notFound(err, fmt.Sprintf("asset %d", id))
 		}
-		sum := f.SHA256
-		row.SHA256, row.Kind, row.Ext = &sum, f.Kind, f.Ext
+		sum, src := f.SHA256, f.SourceSHA256
+		if src == "" {
+			src = sum
+		}
+		row.SHA256, row.SourceSHA256, row.Kind, row.Ext = &sum, &src, f.Kind, f.Ext
 		row.Bytes, row.DurMS = f.Bytes, f.DurMS
 		row.Status, row.Error, row.UploadKey = models.AssetReady, "", ""
 		if err := tx.Save(&row).Error; err != nil {
@@ -93,13 +104,40 @@ func (s *Service) FinishAsset(ctx context.Context, id uint, f FinishedAsset) (a 
 	return a, duplicate, err
 }
 
+// AdoptDuplicateSource checks whether a ready asset was made from an upload
+// with the same hash. If so, the processing row id is deleted and the
+// existing asset returned with true, so a repeat upload costs no transcode.
+func (s *Service) AdoptDuplicateSource(ctx context.Context, id uint, sourceSHA string) (*models.Asset, bool, error) {
+	if !validSHA(sourceSHA) {
+		return nil, false, invalid("source sha256 %q is not 64 lower-case hex digits", sourceSHA)
+	}
+	var existing models.Asset
+	var found bool
+	err := s.tx(ctx, func(tx *gorm.DB) error {
+		e := tx.Where("(source_sha256 = ? OR sha256 = ?) AND status = ? AND id <> ?",
+			sourceSHA, sourceSHA, models.AssetReady, id).Order("id").Take(&existing).Error
+		if errors.Is(e, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		found = true
+		return tx.Where("id = ?", id).Delete(&models.Asset{}).Error
+	})
+	if err != nil || !found {
+		return nil, false, err
+	}
+	return &existing, true, nil
+}
+
 // FailAsset marks an asset failed with a message for the operator.
 func (s *Service) FailAsset(ctx context.Context, id uint, msg string) error {
 	if len(msg) > 1024 {
 		msg = msg[:1024]
 	}
 	res := s.db.WithContext(ctx).Model(&models.Asset{}).Where("id = ?", id).
-		Updates(map[string]any{"status": models.AssetFailed, "error": msg})
+		Updates(map[string]any{"status": models.AssetFailed, "error": msg, "upload_key": ""})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -142,13 +180,17 @@ func (s *Service) ListAssetsByStatus(ctx context.Context, status string) ([]mode
 }
 
 // DeleteAsset removes an asset row. It is refused with ErrInUse while a
-// playlist item or a scope's blank image references the asset. Removing the
+// playlist item or a scope's blank image references the asset, and while
+// the asset is still processing (the ingest worker owns it). Removing the
 // stored file is the caller's job, after this succeeds.
 func (s *Service) DeleteAsset(ctx context.Context, id uint) (*models.Asset, error) {
 	var a models.Asset
 	err := s.tx(ctx, func(tx *gorm.DB) error {
 		if err := tx.Where("id = ?", id).Take(&a).Error; err != nil {
 			return notFound(err, fmt.Sprintf("asset %d", id))
+		}
+		if a.Status == models.AssetProcessing {
+			return fmt.Errorf("asset %q is still processing: %w", a.Name, ErrInUse)
 		}
 		var n int64
 		if err := tx.Model(&models.PlaylistItem{}).Where("asset_id = ?", id).Count(&n).Error; err != nil {
