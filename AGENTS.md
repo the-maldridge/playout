@@ -196,6 +196,9 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   included: plain ES5-style JS, no inline scripts, CSP `script-src 'self'`). Admin pages are
   server-rendered pongo2 through the Bulma theme. No inline `<script>` in
   templates.
+- No `box` or `card` panels in the admin pages. A page is a title, then
+  sections headed `<h2 class="subtitle">` and separated by `<hr>`; forms
+  and paragraphs take `class="block"` for spacing.
 - Don't guess webapp or glaze APIs: `go doc` and the source win over
   `DESIGN.md`. Record differences in `NOTES.md`.
 - Don't commit `go.work` or `go.work.sum`.

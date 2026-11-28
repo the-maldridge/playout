@@ -22,8 +22,7 @@
 </div>
 {% endif %}
 
-<div class="box">
-<form method="post" action="/media/upload" enctype="multipart/form-data">
+<form method="post" action="/media/upload" enctype="multipart/form-data" class="block">
   {{ csrfInput }}
   <div class="field">
     <label class="label" for="files">Upload images or videos</label>
@@ -40,7 +39,6 @@
     <button class="button is-primary" type="submit">Upload</button>
   </div>
 </form>
-</div>
 
 {% if assets %}
 <div class="table-container">

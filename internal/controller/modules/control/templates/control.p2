@@ -21,7 +21,7 @@
 </div>
 {% endif %}
 
-<form method="post" action="/control" class="box">
+<form method="post" action="/control" class="block">
   {{ csrfInput }}
 
   <div class="columns">
@@ -127,6 +127,7 @@
   </div>
 </form>
 
+<hr>
 <h2 class="subtitle">Currently set</h2>
 {% if scopes %}
 <div class="table-container">
@@ -157,10 +158,11 @@
 <div class="notification">Nothing is set; every display shows the fallback graphic ({{ fallbackName }}).</div>
 {% endif %}
 
-<form method="post" action="/control" class="box">
+<hr>
+<h2 class="subtitle">Fallback graphic</h2>
+<p class="block">Shown on a display with nothing set, when a display's content fails to load, and by a blank that names no image.</p>
+<form method="post" action="/control" class="block">
   {{ csrfInput }}
-  <h2 class="subtitle">Fallback graphic</h2>
-  <p class="block">Shown on a display with nothing set, when a display's content fails to load, and by a blank that names no image.</p>
   <div class="field has-addons">
     <div class="control">
       <div class="select">

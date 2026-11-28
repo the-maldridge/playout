@@ -97,41 +97,41 @@
 <div class="notification">This playlist is empty. Add media below.</div>
 {% endif %}
 
-<div class="box">
-  <h2 class="subtitle">Add media</h2>
-  {% if assets %}
-  <form method="post" action="{{ base }}/items">
-    {{ csrfInput }}
-    <div class="field is-grouped is-grouped-multiline">
-      <div class="control">
-        <div class="select">
-          <select name="asset_id" required aria-label="Media">
-            {% for a in assets %}<option value="{{ a.ID }}">{{ a.Label }}</option>{% endfor %}
-          </select>
-        </div>
+<hr>
+<h2 class="subtitle">Add media</h2>
+{% if assets %}
+<form method="post" action="{{ base }}/items" class="block">
+  {{ csrfInput }}
+  <div class="field is-grouped is-grouped-multiline">
+    <div class="control">
+      <div class="select">
+        <select name="asset_id" required aria-label="Media">
+          {% for a in assets %}<option value="{{ a.ID }}">{{ a.Label }}</option>{% endfor %}
+        </select>
       </div>
-      <div class="control">
-        <input class="input" name="seconds" type="number" min="1" max="86400" step="0.1"
-               placeholder="seconds" aria-label="Seconds on screen" size="8">
-      </div>
-      <div class="control">
-        <div class="select">
-          <select name="fit" aria-label="Fit">
-            <option value="cover" selected>cover</option>
-            <option value="contain">contain</option>
-          </select>
-        </div>
-      </div>
-      <div class="control"><button class="button is-primary" type="submit">Add</button></div>
     </div>
-    <p class="help">Leave seconds empty for the default: {{ defaultImage }} s for an image, the whole video for a video.
-      "Cover" fills the screen and may crop; "contain" shows everything and may letterbox.</p>
-  </form>
-  {% else %}
-  <p>No ready media. <a href="/media/">Upload some</a> first.</p>
-  {% endif %}
-</div>
+    <div class="control">
+      <input class="input" name="seconds" type="number" min="1" max="86400" step="0.1"
+             placeholder="seconds" aria-label="Seconds on screen" size="8">
+    </div>
+    <div class="control">
+      <div class="select">
+        <select name="fit" aria-label="Fit">
+          <option value="cover" selected>cover</option>
+          <option value="contain">contain</option>
+        </select>
+      </div>
+    </div>
+    <div class="control"><button class="button is-primary" type="submit">Add</button></div>
+  </div>
+  <p class="help">Leave seconds empty for the default: {{ defaultImage }} s for an image, the whole video for a video.
+    "Cover" fills the screen and may crop; "contain" shows everything and may letterbox.</p>
+</form>
+{% else %}
+<p class="block">No ready media. <a href="/media/">Upload some</a> first.</p>
+{% endif %}
 
+<hr>
 <div class="columns">
   <div class="column">
     <h2 class="subtitle">Rename</h2>
