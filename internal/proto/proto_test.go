@@ -71,6 +71,7 @@ func sampleState() State {
 	return State{
 		Version: 42,
 		Mode:    ModePlaylist,
+		Layer:   LayerContent,
 		Playlist: &Playlist{
 			EpochMS: 1700000000000,
 			Items: []Item{
@@ -221,28 +222,46 @@ func TestSameContent(t *testing.T) {
 	}
 }
 
+func img(id string) *Asset { return &Asset{ID: id, Kind: KindImage, Ext: "png"} }
+
 func TestStateValidate(t *testing.T) {
 	good := sampleState()
+	dash := State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "https://dash.example/"}}
 	cases := []struct {
 		name string
 		s    State
 		ok   bool
 	}{
 		{"playlist", good, true},
-		{"blank black", State{Mode: ModeBlank}, true},
-		{"blank image", State{Mode: ModeBlank, BlankAsset: &Asset{ID: "c", Kind: KindImage, Ext: "png"}}, true},
-		{"blank video", State{Mode: ModeBlank, BlankAsset: &Asset{ID: "c", Kind: KindVideo, Ext: "mp4"}}, false},
-		{"page https", State{Mode: ModePage, Page: &Page{URL: "https://example.com/x"}}, true},
-		{"page http", State{Mode: ModePage, Page: &Page{URL: "http://10.0.0.1:8080/"}}, true},
-		{"page javascript", State{Mode: ModePage, Page: &Page{URL: "javascript:alert(1)"}}, false},
-		{"page file", State{Mode: ModePage, Page: &Page{URL: "file:///etc/passwd"}}, false},
-		{"page data", State{Mode: ModePage, Page: &Page{URL: "data:text/html,hi"}}, false},
-		{"page relative", State{Mode: ModePage, Page: &Page{URL: "/local"}}, false},
-		{"page no host", State{Mode: ModePage, Page: &Page{URL: "https:///x"}}, false},
-		{"page nil", State{Mode: ModePage}, false},
-		{"playlist nil", State{Mode: ModePlaylist}, false},
-		{"unknown mode", State{Mode: "party"}, false},
-		{"negative fade", State{Mode: ModeBlank, FadeMS: -1}, false},
+		{"blank black", State{Mode: ModeBlank, Layer: LayerIntervention}, true},
+		{"blank image", State{Mode: ModeBlank, Layer: LayerIntervention, BlankAsset: &Asset{ID: "c", Kind: KindImage, Ext: "png"}}, true},
+		{"blank video", State{Mode: ModeBlank, Layer: LayerIntervention, BlankAsset: &Asset{ID: "c", Kind: KindVideo, Ext: "mp4"}}, false},
+		{"page https", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "https://example.com/x"}}, true},
+		{"page http", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "http://10.0.0.1:8080/"}}, true},
+		{"page javascript", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "javascript:alert(1)"}}, false},
+		{"page file", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "file:///etc/passwd"}}, false},
+		{"page data", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "data:text/html,hi"}}, false},
+		{"page relative", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "/local"}}, false},
+		{"page no host", State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "https:///x"}}, false},
+		{"page nil", State{Mode: ModePage, Layer: LayerContent}, false},
+		{"playlist nil", State{Mode: ModePlaylist, Layer: LayerContent}, false},
+		{"unknown mode", State{Mode: "party", Layer: LayerContent}, false},
+		{"negative fade", State{Mode: ModeBlank, Layer: LayerIntervention, FadeMS: -1}, false},
+
+		// Layers.
+		{"no layer", State{Mode: ModeBlank}, false},
+		{"unknown layer", State{Mode: ModeBlank, Layer: "base"}, false},
+		{"blank content", State{Mode: ModeBlank, Layer: LayerContent}, false},
+		{"fallback", State{Mode: ModeBlank, Layer: LayerFallback, BlankAsset: img("f"), Fallback: img("f")}, true},
+		{"fallback page", State{Mode: ModePage, Layer: LayerFallback, Page: &Page{URL: "https://x/"}}, false},
+		{"video fallback", State{Mode: ModeBlank, Layer: LayerFallback, Fallback: &Asset{ID: "v", Kind: KindVideo}}, false},
+		{"intervention over content", State{Mode: ModeBlank, Layer: LayerIntervention, Content: &dash}, true},
+		{"intervention playlist", State{Mode: ModePlaylist, Layer: LayerIntervention, Playlist: good.Playlist, Content: &dash}, true},
+		{"content covering content", State{Mode: ModePage, Layer: LayerContent, Page: dash.Page, Content: &dash}, false},
+		{"covered blank", State{Mode: ModeBlank, Layer: LayerIntervention, Content: &State{Mode: ModeBlank, Layer: LayerContent}}, false},
+		{"covered bad url", State{Mode: ModeBlank, Layer: LayerIntervention, Content: &State{Mode: ModePage, Layer: LayerContent, Page: &Page{URL: "file:///x"}}}, false},
+		{"covered nested", State{Mode: ModeBlank, Layer: LayerIntervention, Content: &State{Mode: ModePage, Layer: LayerContent, Page: dash.Page, Content: &dash}}, false},
+		{"covered with version", State{Mode: ModeBlank, Layer: LayerIntervention, Content: &State{Version: 3, Mode: ModePage, Layer: LayerContent, Page: dash.Page}}, false},
 	}
 	for _, c := range cases {
 		if err := c.s.Validate(); (err == nil) != c.ok {
@@ -288,6 +307,18 @@ func TestStateAssets(t *testing.T) {
 	}
 	if got := (State{Mode: ModePage, Page: &Page{URL: "https://x"}}).Assets(); len(got) != 0 {
 		t.Errorf("page assets = %v", got)
+	}
+	// An intervention needs what it shows, what it covers, and the
+	// fallback, each once.
+	covered := sampleState()
+	covered.Version = 0
+	over := State{Mode: ModeBlank, Layer: LayerIntervention, BlankAsset: img("aa"), Content: &covered, Fallback: img("f")}
+	var ids []string
+	for _, a := range over.Assets() {
+		ids = append(ids, a.ID)
+	}
+	if strings.Join(ids, ",") != "aa,bb,f" {
+		t.Errorf("intervention assets = %v", ids)
 	}
 	if (Asset{ID: "ab", Ext: "mp4"}).FileName() != "ab.mp4" {
 		t.Error("FileName")

@@ -132,7 +132,7 @@ func (s *Service) PlaylistScopes(ctx context.Context, id uint) ([]string, error)
 	var keys []string
 	err := s.db.WithContext(ctx).Model(&models.Scope{}).
 		Where("mode = ? AND playlist_id = ?", proto.ModePlaylist, id).
-		Order("scope_key").Pluck("scope_key", &keys).Error
+		Distinct("scope_key").Order("scope_key").Pluck("scope_key", &keys).Error
 	return keys, err
 }
 

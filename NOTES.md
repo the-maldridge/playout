@@ -210,6 +210,99 @@ deviations from the design, and a log per phase.
 - **`GOWORK=off` no longer builds.** Phase 5 imports `webapp/blob`, which is
   on webapp's `master` (`1a9466f`) but in no release yet. Bump `go.mod` when
   webapp is tagged.
+- **State has layers: fallback, content, intervention (Phase 6).** This
+  replaces DESIGN's single state per scope (§5.2, §5.3), at the owner's
+  direction.
+  - **Fallback:** one org-wide graphic (`Meta.FallbackAssetID`), or black.
+    It shows when nothing is set and when content fails.
+  - **Content:** what a target normally shows, a playlist or a web page
+    (a dashboard, say). It cannot be blank; with no content, a display
+    shows the fallback.
+  - **Intervention:** shown over all content until cleared. It can be
+    anything the system shows: a playlist, a web page, or blank. A blank
+    shows the fallback graphic by default, or black, or a chosen image.
+  - **Resolution:** any intervention that applies to a display beats any
+    content, however narrow the content. An intervention on "all" covers a
+    display's own dashboard. Within a layer the old rules hold: display,
+    then the most recently set group, then all.
+  - **Storage:** `scopes` is keyed by `(scope_key, layer)`. `SetScope`,
+    `ClearScope`, and `GetScope` take the layer. Clearing one layer leaves
+    the other.
+  - **Migration** `2026-11-28-01-scope-layers` rebuilds the table, because
+    AutoMigrate cannot change a primary key. Old rows are sorted by what they
+    were for:
+    - playlists become content;
+    - pages (then offered only as "Takeover") and blanks become
+      interventions;
+    - an imageless blank gets `blank_black`, since an imageless blank now
+      means the fallback graphic.
+- **`proto.State` gains `Layer`, `Content`, and `Fallback`.**
+  - `Layer` is `content`, `intervention`, or `fallback`, so a player knows
+    what to do when the state fails.
+  - `Content` is set on an intervention: the content it covers, or nil when
+    the display has none. With it, a player can drop back on its own,
+    without the controller. A playlist there keeps its stored epoch, so it
+    comes back on the synchronised slide.
+  - `Fallback` is on every state, so the graphic is always cached.
+  - `State.Assets()` includes all three, each once.
+  - `Validate` checks the layer rules: content is not blank, the fallback
+    layer is blank, only an intervention covers content, covered content
+    is flat, and the fallback is an image.
+- **Failure rules for the player (owner's decision; Phases 8–9).** These
+  supersede DESIGN Phase 9's "returns the player to the slideshow".
+  - Content that fails shows the fallback graphic and retries.
+  - An intervention that fails shows `State.Content` (or the fallback, if
+    there is none) and retries.
+  - **Deferred:** while a display shows its content because an
+    intervention failed, it may show a bar along the bottom saying the
+    content is stale. Not built; to be designed later.
+- **Broken stored states degrade on the controller as well.** An
+  intervention that cannot be built (a row edited by hand) leaves the
+  content showing, and broken content shows the fallback. Both are logged.
+- **The control page is one form (Phase 6).**
+  - It has a target select, a required Layer radio (content or
+    intervention), and one submit button per action (`name="action"`),
+    with each action's fields beside it.
+  - Blank is marked "intervention only"; as content it is refused with a
+    reason.
+  - The web-page column comes first, so Enter in the URL field submits it.
+    A form's default button is its first submit button.
+  - The fade is not on the form; scopes use the default 600 ms.
+  - A "Currently set" table lists every set layer, widest target first,
+    each with its own Clear button.
+  - A separate form at the bottom sets the fallback graphic. Changing it is
+    a plain push to every display, not a switch.
+- **Only displays whose state changes are switched.** The control module
+  resolves each target display's state before and after the write and
+  compares them with `proto.SameContent`.
+  - A display covered by an intervention or a narrower scope is left alone
+    and reported as "unchanged".
+  - Changing content under an intervention does change the state (its
+    `Content`), so those displays get a prepare/commit even though what
+    they show stays the same.
+- **Switch lead time is 1 s** (`control.DefaultLead`, a module option).
+  DESIGN leaves it open. The players have already answered `ready`, so the
+  lead only has to cover delivering the commit.
+- **The result summary travels in the redirect's query string.** webapp has
+  no flash messages.
+  - The query carries the action, the layer, the target key, and four
+    counts.
+  - The page shows a summary only for a known action and a target that
+    exists, using its own labels and the parsed numbers. A crafted link can
+    therefore show nothing but counts.
+- **The controller has its own `Run`.** webapp's `Run` closes the database
+  straight after the HTTP server shuts down (finding 12).
+  - `controller.Run` shuts the server down, then closes the display sockets
+    (`ws.Live.Close`) and stops the ingest worker (`media.Library.Close`),
+    then closes the database.
+  - Before this, stopping a controller with players connected logged `sql:
+    database is closed`, because the disconnect's last-seen write ran after
+    the close. Found in the Phase 6 smoke test.
+- **A control post waits for the switch**, up to the hub's 5 s ready
+  timeout, before redirecting. That is well inside webapp's default 45 s
+  write timeout. A deployment that lowers `PLAYOUT_WRITE_TIMEOUT` below
+  about 6 s would cut the response off; the scope change and the switch
+  still happen.
 
 ## Framework findings
 
@@ -428,6 +521,17 @@ playout raises the global limit and wraps `a.Handler` to lower it again
 (see Deviations). A per-route limit, or `blob.PutHandler` owning its own
 limit, would remove the wrapper. Relatedly, the CSRF check's multipart
 parse spools to `os.TempDir`, not to a directory the blob service chooses.
+
+### 12. Gap: no hook between server shutdown and database close
+
+`App.Run` calls `Shutdown`, then `Close`. `Shutdown` does not wait for
+hijacked connections, and it knows nothing of a module's background
+goroutines. Anything those goroutines write after it returns fails against
+a closed database.
+
+playout replaces `Run` (see Deviations). A module shutdown hook (an
+`io.Closer` the app calls between the two), or `Run` taking the steps as
+options, would remove the copy.
 
 ## Phase log
 
@@ -792,3 +896,93 @@ Verified:
 Deviations: the storage layout, source-hash deduplication, transcode
 arguments, per-route body limits, TMPDIR, seconds in forms, playlist pushes,
 and `GOWORK=off` (see Deviations). Finding: 11 (the global body limit).
+
+### Phase 6: control page and actions
+
+Built:
+- `modules/control` serves `GET`/`POST /control`, admin only, first in the
+  nav.
+  - Target: all, each group (with its member count), or each display.
+  - Layer: content or intervention.
+  - Actions:
+    - Web page (URL, plus the full-navigation checkbox);
+    - Playlist;
+    - Blank: the fallback graphic, black, or an image (intervention only);
+    - Clear layer.
+  - The fallback graphic form, which pushes to every display.
+  - Each action writes the layer through the service, switches the
+    displays whose state changed with `Hub().Switch`, and redirects to a
+    summary: applied, fell back, offline, and unchanged.
+  - Invalid input re-renders with 422 and the reason, keeping what was
+    entered.
+  - "Currently set" table with per-layer Clear.
+- Layered state:
+  - `proto.State` `Layer`, `Content`, and `Fallback`, with validation and
+    `Assets()`;
+  - `Scope.Layer` and `BlankBlack`, and `Meta.FallbackAssetID`;
+  - the migration;
+  - resolution in `Service.Effective`;
+  - `SetFallback` and `Fallback`. `DeleteAsset` refuses the fallback
+    graphic.
+- `controller.Run`: an ordered shutdown.
+
+Verified:
+- `proto` tests: layer validation (17 new cases) and the manifest of an
+  intervention, covered content, and fallback.
+- `TestUpgradeToScopeLayers`: an old one-state-per-key table becomes
+  layers as described, keeps epochs, versions, and fades, accepts a second
+  layer on a key, and a second boot is a no-op. The earlier upgrade tests
+  still pass through it.
+- Service tests:
+  - `TestLayers`: group and all interventions cover content, a display's
+    own dashboard included; the narrower intervention wins; each
+    intervention carries its display's own content, with the original
+    epoch; clearing each layer reveals what is under it; with nothing set,
+    the fallback; one push key for a playlist on both layers.
+  - `TestLayerValidation`: blank content, an unknown layer, and black with
+    an image are refused.
+  - `TestFallback`: setting it bumps the version and reaches every state;
+    a blank shows the fallback by default, or black, or its image; it
+    cannot be deleted or be a video; setting it back to black works.
+  - `TestBrokenInterventionShowsContent`.
+  - The single-layer tests pass unchanged, with blanks as interventions.
+- `TestPhase6Acceptance`, on a real listener with fake players: two in
+  Lobby, one in Cafe.
+  - Content: a playlist on all switches all three with one epoch; a
+    dashboard on lobby-2 switches only it.
+  - A takeover intervention on Lobby: both get prepare, then commit, with
+    equal `at_ms`, each carrying its own content (the playlist and the
+    dashboard); Cafe gets nothing.
+  - An intervention playlist on all: only Cafe switches ("applied to 1, 2
+    unchanged"); its manifest holds both playlists' images.
+  - Cafe reconnects to the same state, both epochs included.
+  - The fallback graphic reaches all three. Blank shows an image, the
+    fallback graphic, or black.
+  - Clearing interventions one at a time reveals each layer down to the
+    content, with the original epoch; clearing the dashboard returns
+    lobby-2 to the playlist; clearing an unset layer says so and sends
+    nothing.
+  - Rejected with 422 and nothing sent: `javascript:`, `file:`, and empty
+    URLs; an empty or unchosen playlist; an unknown action, target, or
+    layer; a missing group or image; blank as content; a missing fallback
+    image.
+  - CSRF and a display token get 403.
+- `control` unit test: every title and summary, and crafted query strings.
+- Mutation checks:
+  - in the service, letting content beat an intervention, or dropping
+    `Content`, fails `TestLayers`;
+  - in control: dropping the unchanged filter, replacing `Switch` with a
+    push, or ignoring the posted layer each fail the acceptance test.
+- Real binaries against the Phase 6 smoke database, with `bin/fakeplayer`:
+  - the old "takeover" row migrated to an intervention;
+  - a dashboard set as content arrived under the takeover as `content`;
+  - ending the takeover revealed it;
+  - blank as content was refused;
+  - SIGTERM with the player connected closed it with 1001 and recorded
+    last seen, with no errors.
+- `make all` and `go test -race ./...` pass.
+
+Deviations: layered state, the proto fields, the failure rules (with the
+deferred stale bar), degraded states, the one-form page, switching only
+changed displays, the 1 s lead, the summary in the query string, the
+blocking post, and the controller's own `Run` (see Deviations). Finding: 12.

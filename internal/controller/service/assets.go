@@ -205,6 +205,12 @@ func (s *Service) DeleteAsset(ctx context.Context, id uint) (*models.Asset, erro
 		if n > 0 {
 			return fmt.Errorf("asset %q is the blank image of %d scope(s): %w", a.Name, n, ErrInUse)
 		}
+		if err := tx.Model(&models.Meta{}).Where("fallback_asset_id = ?", id).Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("asset %q is the fallback graphic: %w", a.Name, ErrInUse)
+		}
 		return tx.Where("id = ?", id).Delete(&models.Asset{}).Error
 	})
 	if err != nil {

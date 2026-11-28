@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/the-maldridge/playout/internal/controller/hub"
 	"github.com/the-maldridge/playout/internal/controller/models"
+	"github.com/the-maldridge/playout/internal/controller/modules/control"
 	"github.com/the-maldridge/playout/internal/controller/modules/displays"
 	mediamod "github.com/the-maldridge/playout/internal/controller/modules/media"
 	"github.com/the-maldridge/playout/internal/controller/modules/playlists"
@@ -74,6 +77,7 @@ func WebOptions(cfg Config) []webapp.Option {
 				FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe, MaxUploadBytes: cfg.UploadLimit(),
 			}),
 			playlists.Module(),
+			control.Module(control.Options{}),
 		),
 	}
 }
@@ -309,4 +313,54 @@ func limitBodies(next http.Handler, uploadPath string, uploadLimit int64) http.H
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Run serves a until SIGINT or SIGTERM, then shuts down in order:
+//
+//  1. stop accepting requests and let those in flight finish;
+//  2. close the display sockets and stop the ingest worker, both of which
+//     write to the database (last seen, asset status);
+//  3. close the database.
+//
+// webapp's own Run closes the database right after step 1, but hijacked
+// WebSockets are not part of the HTTP server's shutdown, so their last
+// writes would fail (NOTES, finding 12).
+func Run(a *webapp.App) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- a.Serve(a.Config.Addr) }()
+
+	var serveErr error
+	select {
+	case serveErr = <-errCh:
+		// A listen failure, or the server died: nothing to wait for.
+	case <-ctx.Done():
+		slog.Info("controller: shutting down", "timeout", a.Config.Timeouts.ShutdownTimeout)
+		sctx, cancel := context.WithTimeout(context.Background(), a.Config.Timeouts.ShutdownTimeout)
+		defer cancel()
+		if err := a.Shutdown(sctx); err != nil {
+			if !errors.Is(err, context.DeadlineExceeded) {
+				serveErr = err
+			}
+			slog.Error("controller: shutdown did not finish cleanly", "error", err)
+		}
+	}
+	stopBackground(a)
+	if err := a.Close(); err != nil && serveErr == nil {
+		return err
+	}
+	return serveErr
+}
+
+// stopBackground closes the display sockets and stops the ingest worker.
+// Each waits for its goroutines, so nothing writes to the database after.
+func stopBackground(a *webapp.App) {
+	if v, ok := a.Module(ws.Name); ok {
+		v.(*ws.Live).Close()
+	}
+	if v, ok := a.Module(mediamod.Name); ok {
+		v.(*mediamod.Library).Close()
+	}
 }

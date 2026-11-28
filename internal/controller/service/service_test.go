@@ -128,9 +128,23 @@ func (f *fixture) playlist(name string, assets ...*models.Asset) uint {
 	return p.ID
 }
 
+// layerFor is where the older single-layer tests put a state: a blank is
+// an intervention, anything else content.
+func layerFor(in ScopeInput) string {
+	if in.Mode == proto.ModeBlank {
+		return LayerIntervention
+	}
+	return LayerContent
+}
+
 func (f *fixture) set(key string, in ScopeInput) int64 {
 	f.t.Helper()
-	v, err := f.svc.SetScope(f.ctx, key, in)
+	return f.setOn(key, layerFor(in), in)
+}
+
+func (f *fixture) setOn(key, layer string, in ScopeInput) int64 {
+	f.t.Helper()
+	v, err := f.svc.SetScope(f.ctx, key, layer, in)
 	f.must(err)
 	return v
 }
@@ -189,7 +203,7 @@ func TestPrecedence(t *testing.T) {
 		{ScopeAll, proto.ModeBlank},
 	}
 	for _, s := range steps {
-		_, cleared, err := f.svc.ClearScope(f.ctx, s.clear)
+		_, cleared, err := f.svc.ClearScope(f.ctx, s.clear, LayerContent)
 		f.must(err)
 		if !cleared {
 			t.Fatalf("clear %s: nothing cleared", s.clear)
@@ -232,15 +246,15 @@ func TestVersionIsGlobalAndMonotonic(t *testing.T) {
 	// The key case: clearing an override hands control to a scope written
 	// earlier (lower per-scope history), but the pushed version still rises.
 	before := last
-	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, DisplayScope("a")); return err }())
-	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, f.gscope("g")); return err }())
+	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, DisplayScope("a"), LayerContent); return err }())
+	f.must(func() error { _, _, err := f.svc.ClearScope(f.ctx, f.gscope("g"), LayerContent); return err }())
 	check("clear back to all")
 	if last <= before {
 		t.Errorf("clearing did not raise the version: %d -> %d", before, last)
 	}
 
 	// Clearing an unset scope is a no-op and does not bump.
-	v, cleared, err := f.svc.ClearScope(f.ctx, DisplayScope("a"))
+	v, cleared, err := f.svc.ClearScope(f.ctx, DisplayScope("a"), LayerContent)
 	f.must(err)
 	if cleared || v != last {
 		t.Errorf("clearing an unset scope: cleared=%v version %d, want false %d", cleared, v, last)
@@ -363,7 +377,7 @@ func TestSetScopeRejectsUnplayable(t *testing.T) {
 		{"bad key", "everything", page("https://x.example/"), ErrInvalid},
 	}
 	for _, c := range cases {
-		_, err := f.svc.SetScope(f.ctx, c.key, c.in)
+		_, err := f.svc.SetScope(f.ctx, c.key, layerFor(c.in), c.in)
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: SetScope error %v, want %v", c.name, err, c.want)
 		}
@@ -628,7 +642,7 @@ func TestDisplays(t *testing.T) {
 	// Deleting a display removes its override.
 	f.set(DisplayScope("cafe-1"), page("https://x.example/"))
 	f.must(f.svc.DeleteDisplay(f.ctx, "cafe-1"))
-	if _, err := f.svc.GetScope(f.ctx, DisplayScope("cafe-1")); !errors.Is(err, ErrNotFound) {
+	if _, err := f.svc.GetScope(f.ctx, DisplayScope("cafe-1"), LayerContent); !errors.Is(err, ErrNotFound) {
 		t.Errorf("override survived display delete: %v", err)
 	}
 	if _, err := f.svc.Effective(f.ctx, "cafe-1"); !errors.Is(err, ErrNotFound) {
@@ -708,7 +722,7 @@ func TestGroups(t *testing.T) {
 	}
 
 	// A scope for a group that does not exist is refused.
-	if _, err := f.svc.SetScope(f.ctx, GroupScope(4242), page("https://x.example/")); !errors.Is(err, ErrNotFound) {
+	if _, err := f.svc.SetScope(f.ctx, GroupScope(4242), LayerContent, page("https://x.example/")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown group scope: %v, want ErrNotFound", err)
 	}
 
@@ -721,7 +735,7 @@ func TestGroups(t *testing.T) {
 	f.must(err)
 	before := f.effective("a").Version
 	f.must(f.svc.DeleteGroup(f.ctx, lobby))
-	if _, err := f.svc.GetScope(f.ctx, GroupScope(lobby)); !errors.Is(err, ErrNotFound) {
+	if _, err := f.svc.GetScope(f.ctx, GroupScope(lobby), LayerContent); !errors.Is(err, ErrNotFound) {
 		t.Errorf("group scope survived group delete: %v", err)
 	}
 	if after := f.effective("a").Version; after <= before {
@@ -777,11 +791,11 @@ func TestOverlappingGroupsMostRecentWins(t *testing.T) {
 	// A display override still beats every group.
 	f.set(DisplayScope("both"), page("https://both.example/"))
 	want("display override", map[string]string{"both": "https://both.example/"})
-	_, _, err := f.svc.ClearScope(f.ctx, DisplayScope("both"))
+	_, _, err := f.svc.ClearScope(f.ctx, DisplayScope("both"), LayerContent)
 	f.must(err)
 
 	// Clearing the winning group falls back to the other group, not to all.
-	_, _, err = f.svc.ClearScope(f.ctx, f.gscope("east"))
+	_, _, err = f.svc.ClearScope(f.ctx, f.gscope("east"), LayerContent)
 	f.must(err)
 	want("east cleared", map[string]string{
 		"both":      "https://lobby-2.example/",

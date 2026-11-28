@@ -14,7 +14,56 @@ func Migrations() []db.Migration {
 	return []db.Migration{
 		{Version: "2026-11-27-01-group-table", Up: dropFreeTextGroups},
 		{Version: "2026-11-27-02-group-membership", Up: groupIDToMembership},
+		{Version: "2026-11-28-01-scope-layers", Up: scopeLayers},
 	}
+}
+
+// scopeLayers rebuilds the scopes table keyed by (scope_key, layer), from
+// when each key held one state. AutoMigrate has already added the layer and
+// blank_black columns but cannot change a primary key.
+//
+// Old rows are sorted into layers by what they were for: a playlist is
+// content; a page (then only offered as a takeover) and a blank are
+// interventions. A blank without an image meant black, and now that an
+// imageless blank shows the fallback graphic, it keeps meaning black.
+func scopeLayers(tx *gorm.DB) error {
+	m := tx.Migrator()
+	cols, err := m.ColumnTypes(&Scope{})
+	if err != nil {
+		return err
+	}
+	for _, c := range cols {
+		if c.Name() == "layer" {
+			if pk, ok := c.PrimaryKey(); ok && pk {
+				return nil // created with the composite key
+			}
+		}
+	}
+	const old = "scopes_before_layers"
+	steps := []func() error{
+		func() error { return m.RenameTable("scopes", old) },
+		// Index names are global; the old table's would collide.
+		func() error { return tx.Exec("DROP INDEX IF EXISTS idx_scopes_playlist_id").Error },
+		func() error { return tx.Exec("DROP INDEX IF EXISTS idx_scopes_blank_asset_id").Error },
+		func() error { return m.CreateTable(&Scope{}) },
+		func() error {
+			return tx.Exec(`INSERT INTO scopes (scope_key, layer, mode, playlist_id, epoch_ms, page_url,
+				page_navigate, blank_asset_id, blank_black, fade_ms, set_version, updated_at)
+				SELECT scope_key,
+					CASE mode WHEN 'playlist' THEN 'content' ELSE 'intervention' END,
+					mode, playlist_id, epoch_ms, page_url, page_navigate, blank_asset_id,
+					mode = 'blank' AND blank_asset_id IS NULL,
+					fade_ms, set_version, updated_at
+				FROM ` + old).Error
+		},
+		func() error { return m.DropTable(old) },
+	}
+	for i, step := range steps {
+		if err := step(); err != nil {
+			return fmt.Errorf("scope layers, step %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 // groupIDToMembership moves the single displays.group_id column, from when

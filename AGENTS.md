@@ -128,6 +128,14 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   `Version`) is a no-op. After a state change, push to the affected displays
   (`ws.Live.PushScope`, `Push`, or `Hub().Switch`); the hub resolves the
   state at send time, so never build a state and queue it yourself.
+- **Layers: fallback, content, intervention.** Every scope key has a content
+  layer (playlist or page, never blank) and an intervention layer (playlist,
+  page, or blank). Any intervention that applies to a display beats any
+  content; within a layer, display beats most-recent group beats all; with
+  neither, the org fallback graphic. An intervention's state carries the
+  content it covers (`State.Content`) so the player can drop back to it on
+  failure; failed content shows the fallback and retries. Resolution lives
+  in `Service.Effective` only.
 - **Revoking a display's credentials also closes its socket**
   (`ws.Live.Revoke`). The token is checked only at upgrade.
 - **`State.Version` is the global change counter** (Meta row, incremented in

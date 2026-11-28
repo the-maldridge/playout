@@ -19,6 +19,21 @@ const (
 	ModeBlank    = "blank"
 )
 
+// Layers say where a state came from, which decides what a player does
+// when it cannot show it.
+const (
+	// LayerContent is what the display normally shows: a playlist or a
+	// page. If it fails, the player shows the fallback graphic and retries.
+	LayerContent = "content"
+	// LayerIntervention is a temporary state over the content: a playlist,
+	// a page, or blank. If it fails, the player shows the Content it covers
+	// (or the fallback graphic, if there is none) and retries.
+	LayerIntervention = "intervention"
+	// LayerFallback is the state of a display nothing is set for: blank,
+	// showing the fallback graphic.
+	LayerFallback = "fallback"
+)
+
 // Asset kinds.
 const (
 	KindImage = "image"
@@ -83,7 +98,8 @@ type Playlist struct {
 	Assets  []Asset `json:"assets"` // every referenced asset, once
 }
 
-// Page is a web page shown as a takeover.
+// Page is a web page: a display's content (a dashboard, say) or an
+// intervention.
 type Page struct {
 	URL      string `json:"url"`      // http or https only
 	Navigate bool   `json:"navigate"` // full WebView navigation instead of an iframe
@@ -100,6 +116,18 @@ type State struct {
 	Page       *Page     `json:"page,omitempty"`
 	BlankAsset *Asset    `json:"blank_asset,omitempty"` // nil means black
 	FadeMS     int       `json:"fade_ms"`
+
+	// Layer is LayerContent, LayerIntervention, or LayerFallback.
+	Layer string `json:"layer"`
+	// Content is the content an intervention covers, for the player to
+	// show if the intervention fails. It is set only on an intervention,
+	// and only when the display has content; its Layer is LayerContent and
+	// its Version, Content, and Fallback are empty.
+	Content *State `json:"content,omitempty"`
+	// Fallback is the organization's fallback graphic, shown when nothing
+	// is set and when content fails. Nil means black. It is on every
+	// state, so the player always has it cached.
+	Fallback *Asset `json:"fallback,omitempty"`
 }
 
 // Fade returns the transition duration, substituting the default for zero.
@@ -118,20 +146,78 @@ func SameContent(a, b State) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// Assets returns every asset the state needs cached before it can be shown.
+// Assets returns every asset the state needs cached: what it shows, the
+// content it covers, and the fallback graphic, each once.
 func (s State) Assets() []Asset {
 	var out []Asset
-	if s.Mode == ModePlaylist && s.Playlist != nil {
-		out = append(out, s.Playlist.Assets...)
+	seen := map[string]bool{}
+	add := func(as ...Asset) {
+		for _, a := range as {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				out = append(out, a)
+			}
+		}
 	}
-	if s.Mode == ModeBlank && s.BlankAsset != nil {
-		out = append(out, *s.BlankAsset)
+	var walk func(State)
+	walk = func(s State) {
+		if s.Mode == ModePlaylist && s.Playlist != nil {
+			add(s.Playlist.Assets...)
+		}
+		if s.Mode == ModeBlank && s.BlankAsset != nil {
+			add(*s.BlankAsset)
+		}
+	}
+	walk(s)
+	if s.Content != nil {
+		walk(*s.Content)
+	}
+	if s.Fallback != nil {
+		add(*s.Fallback)
 	}
 	return out
 }
 
 // Validate reports a state a player cannot show.
 func (s State) Validate() error {
+	if err := s.validateShown(); err != nil {
+		return err
+	}
+	if s.Fallback != nil && s.Fallback.Kind != KindImage {
+		return fmt.Errorf("fallback asset %s is a %s, not an image", s.Fallback.ID, s.Fallback.Kind)
+	}
+	switch s.Layer {
+	case LayerContent:
+		if s.Mode == ModeBlank {
+			return fmt.Errorf("content cannot be blank")
+		}
+	case LayerIntervention:
+	case LayerFallback:
+		if s.Mode != ModeBlank {
+			return fmt.Errorf("the fallback layer must be blank, not %q", s.Mode)
+		}
+	default:
+		return fmt.Errorf("unknown layer %q", s.Layer)
+	}
+	if s.Content != nil {
+		c := s.Content
+		switch {
+		case s.Layer != LayerIntervention:
+			return fmt.Errorf("only an intervention covers content")
+		case c.Layer != LayerContent || c.Mode == ModeBlank:
+			return fmt.Errorf("covered content must be a content playlist or page")
+		case c.Content != nil || c.Fallback != nil || c.Version != 0:
+			return fmt.Errorf("covered content must not carry content, a fallback, or a version")
+		}
+		if err := c.validateShown(); err != nil {
+			return fmt.Errorf("covered content: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateShown checks the mode and what it shows.
+func (s State) validateShown() error {
 	if s.FadeMS < 0 {
 		return fmt.Errorf("fade_ms %d is negative", s.FadeMS)
 	}

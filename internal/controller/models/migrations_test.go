@@ -101,3 +101,69 @@ func TestUpgradeFromSingleGroupID(t *testing.T) {
 		t.Errorf("%d displays survived, want 3", n)
 	}
 }
+
+// TestUpgradeToScopeLayers upgrades scopes from one state per key: playlists
+// become content, pages and blanks interventions, an imageless blank stays
+// black, and a key can then hold both layers.
+func TestUpgradeToScopeLayers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := db.New(db.WithPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE `scopes` (`scope_key` text,`mode` text NOT NULL,`playlist_id` integer,`epoch_ms` integer NOT NULL,`page_url` text,`page_navigate` numeric NOT NULL,`blank_asset_id` integer,`fade_ms` integer NOT NULL,`set_version` integer NOT NULL DEFAULT 0,`updated_at` datetime,PRIMARY KEY (`scope_key`))",
+		"CREATE INDEX `idx_scopes_playlist_id` ON `scopes`(`playlist_id`)",
+		"CREATE INDEX `idx_scopes_blank_asset_id` ON `scopes`(`blank_asset_id`)",
+		"INSERT INTO scopes (scope_key, mode, playlist_id, epoch_ms, page_url, page_navigate, blank_asset_id, fade_ms, set_version) VALUES " +
+			"('all', 'playlist', 4, 1700000000000, '', 0, NULL, 0, 3), " +
+			"('group:2', 'page', NULL, 0, 'https://x.example/', 1, NULL, 900, 5), " +
+			"('display:a', 'blank', NULL, 0, '', 0, NULL, 0, 6), " +
+			"('display:b', 'blank', NULL, 0, '', 0, 8, 0, 7)",
+	} {
+		if err := old.Exec(stmt).Error; err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	old.Close()
+
+	open := func() *db.DB {
+		t.Helper()
+		d, err := db.New(db.WithPath(path), db.WithAutoMigrate(All()...), db.WithMigrations(Migrations()...))
+		if err != nil {
+			t.Fatalf("upgrade: %v", err)
+		}
+		return d
+	}
+	d := open()
+	var rows []Scope
+	d.Order("scope_key").Find(&rows)
+	got := map[string]Scope{}
+	for _, r := range rows {
+		got[r.Key] = r
+	}
+	if len(rows) != 4 {
+		t.Fatalf("rows %+v", rows)
+	}
+	if r := got["all"]; r.Layer != "content" || r.PlaylistID == nil || *r.PlaylistID != 4 || r.EpochMS != 1700000000000 || r.SetVersion != 3 {
+		t.Errorf("playlist %+v", r)
+	}
+	if r := got["group:2"]; r.Layer != "intervention" || r.PageURL != "https://x.example/" || !r.PageNavigate || r.FadeMS != 900 {
+		t.Errorf("page %+v", r)
+	}
+	if r := got["display:a"]; r.Layer != "intervention" || !r.BlankBlack {
+		t.Errorf("black blank %+v", r)
+	}
+	if r := got["display:b"]; r.Layer != "intervention" || r.BlankBlack || r.BlankAssetID == nil || *r.BlankAssetID != 8 {
+		t.Errorf("image blank %+v", r)
+	}
+	// Both layers on one key.
+	if err := d.Create(&Scope{Key: "group:2", Layer: "content", Mode: "page", PageURL: "https://dash/"}).Error; err != nil {
+		t.Errorf("second layer: %v", err)
+	}
+	if !d.Migrator().HasIndex(&Scope{}, "idx_scopes_playlist_id") || d.Migrator().HasTable("scopes_before_layers") {
+		t.Error("indexes or the old table are wrong")
+	}
+	d.Close()
+	open().Close() // a second boot is a no-op
+}

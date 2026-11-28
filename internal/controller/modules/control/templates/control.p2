@@ -1,0 +1,176 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Control · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<h1 class="title">Control</h1>
+
+{% if result %}
+<div class="notification {% if result.Warn %}is-warning{% else %}is-success{% endif %} is-light" role="status">
+  <p class="has-text-weight-bold">{{ result.Title }}</p>
+  <p>{{ result.Summary }}</p>
+</div>
+{% endif %}
+
+{% if rejected %}
+<div class="notification is-danger is-light" role="alert">
+  <p class="has-text-weight-bold">Nothing was changed.</p>
+  <ul>
+    {% for reason in rejected %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="/control" class="box">
+  {{ csrfInput }}
+
+  <div class="columns">
+    <div class="column is-narrow">
+      <div class="field">
+        <label class="label" for="target">Target</label>
+        <div class="control">
+          <div class="select">
+            <select id="target" name="target" required>
+              <option value="{{ all.Value }}"{% if all.Selected %} selected{% endif %}>{{ all.Label }}</option>
+              {% if groups %}
+              <optgroup label="Groups">
+                {% for c in groups %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+              </optgroup>
+              {% endif %}
+              {% if displays %}
+              <optgroup label="Displays">
+                {% for c in displays %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+              </optgroup>
+              {% endif %}
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="column">
+      <div class="field">
+        <span class="label">Layer</span>
+        <div class="control">
+          <label class="radio">
+            <input type="radio" name="layer" value="content" required{% if form.Layer == "content" %} checked{% endif %}>
+            <strong>Content</strong>: what the target normally shows
+          </label>
+          <br>
+          <label class="radio">
+            <input type="radio" name="layer" value="intervention" required{% if form.Layer == "intervention" %} checked{% endif %}>
+            <strong>Intervention</strong>: shown over all content until cleared
+          </label>
+        </div>
+        <p class="help">A display shows the intervention that applies to it if there is one, otherwise its content,
+          otherwise the fallback graphic. Within a layer a display's own setting beats its groups', which beat "All displays".</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="columns is-multiline">
+    <div class="column is-half">
+      <h2 class="subtitle">Web page</h2>
+      <div class="field">
+        <div class="control">
+          <input class="input" name="url" type="url" value="{{ form.URL }}" maxlength="2048"
+                 placeholder="https://dashboard.example.com/" aria-label="URL to show">
+        </div>
+      </div>
+      <div class="field">
+        <label class="checkbox">
+          <input type="checkbox" name="navigate" value="1"{% if form.Navigate %} checked{% endif %}>
+          The page blocks embedding; use full navigation
+        </label>
+      </div>
+      <button class="button is-primary" type="submit" name="action" value="page">Show page</button>
+    </div>
+
+    <div class="column is-half">
+      <h2 class="subtitle">Playlist</h2>
+      {% if playlists %}
+      <div class="field">
+        <div class="control">
+          <div class="select">
+            <select name="playlist_id" aria-label="Playlist">
+              {% for c in playlists %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+      <button class="button is-primary" type="submit" name="action" value="playlist">Play</button>
+      {% else %}
+      <p>No playlists yet. <a href="/playlists/">Make one</a> first.</p>
+      {% endif %}
+    </div>
+
+    <div class="column is-half">
+      <h2 class="subtitle">Blank <span class="tag is-light">intervention only</span></h2>
+      <div class="field">
+        <div class="control">
+          <div class="select">
+            <select name="blank_asset_id" aria-label="Blank image">
+              <option value=""{% if not form.Blank %} selected{% endif %}>Fallback graphic ({{ fallbackName }})</option>
+              <option value="{{ blankBlack }}"{% if form.Blank == blankBlack %} selected{% endif %}>Black</option>
+              {% for c in blanks %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+      <button class="button is-dark" type="submit" name="action" value="blank">Blank</button>
+    </div>
+
+    <div class="column is-half">
+      <h2 class="subtitle">Clear</h2>
+      <p class="block">Remove the target's own setting on this layer, so what is under it shows again.</p>
+      <button class="button is-warning" type="submit" name="action" value="clear">Clear layer</button>
+    </div>
+  </div>
+</form>
+
+<h2 class="subtitle">Currently set</h2>
+{% if scopes %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped">
+  <thead><tr><th>Target</th><th>Layer</th><th>Showing</th><th></th><th>Since</th><th></th></tr></thead>
+  <tbody>
+    {% for s in scopes %}
+    <tr>
+      <td>{{ s.Target }}</td>
+      <td>{% if s.Layer == "intervention" %}<span class="tag is-warning">intervention</span>{% else %}<span class="tag is-info is-light">content</span>{% endif %}</td>
+      <td><span class="tag">{{ s.Mode }}</span></td>
+      <td>{{ s.Detail }}</td>
+      <td>{{ s.Updated }}</td>
+      <td class="has-text-right">
+        <form method="post" action="/control">
+          {{ csrfInput }}
+          <input type="hidden" name="target" value="{{ s.Key }}">
+          <input type="hidden" name="layer" value="{{ s.Layer }}">
+          <button class="button is-small is-warning is-light" type="submit" name="action" value="clear">Clear</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="notification">Nothing is set; every display shows the fallback graphic ({{ fallbackName }}).</div>
+{% endif %}
+
+<form method="post" action="/control" class="box">
+  {{ csrfInput }}
+  <h2 class="subtitle">Fallback graphic</h2>
+  <p class="block">Shown on a display with nothing set, when a display's content fails to load, and by a blank that names no image.</p>
+  <div class="field has-addons">
+    <div class="control">
+      <div class="select">
+        <select name="fallback_asset_id" aria-label="Fallback graphic">
+          <option value=""{% if not form.Fallback %} selected{% endif %}>Black</option>
+          {% for c in fallbacks %}<option value="{{ c.Value }}"{% if c.Selected %} selected{% endif %}>{{ c.Label }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="control"><button class="button" type="submit" name="action" value="fallback">Save</button></div>
+  </div>
+</form>
+{% endblock %}

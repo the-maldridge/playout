@@ -39,5 +39,5 @@ func run() error {
 		return err
 	}
 	defer a.Close()
-	return a.Run()
+	return controller.Run(a)
 }

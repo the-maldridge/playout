@@ -25,28 +25,49 @@ type ScopeInput struct {
 	PageURL      string // page mode
 	PageNavigate bool   // page mode: full navigation instead of an iframe
 
-	BlankAssetID uint // blank mode: image to show; 0 means black
+	BlankAssetID uint // blank mode: image to show; 0 means the fallback graphic
+	BlankBlack   bool // blank mode: black, rather than the fallback graphic
 
 	FadeMS int // 0 means proto.DefaultFadeMS
 }
 
-// SetScope stores the desired state for a scope and returns the new global
-// state version.
+// Layers a scope can be set on.
+const (
+	LayerContent      = proto.LayerContent
+	LayerIntervention = proto.LayerIntervention
+)
+
+func checkLayer(layer string) error {
+	if layer != LayerContent && layer != LayerIntervention {
+		return invalid("unknown layer %q", layer)
+	}
+	return nil
+}
+
+// SetScope stores the desired state for one layer of a scope and returns
+// the new global state version.
 //
-// It validates everything a display would need: a playlist must exist, have
+// Content is a playlist or a page; an intervention may also be blank. It
+// validates everything a display would need: a playlist must exist, have
 // items, and every item's asset must be ready; a page URL must be http(s); a
 // blank image must be a ready image. A playlist's epoch is fixed now, so
 // every display under the scope, including ones that connect later, plays it
 // in step.
-func (s *Service) SetScope(ctx context.Context, key string, in ScopeInput) (int64, error) {
+func (s *Service) SetScope(ctx context.Context, key, layer string, in ScopeInput) (int64, error) {
 	kind, name, err := ParseScopeKey(key)
 	if err != nil {
 		return 0, err
 	}
+	if err := checkLayer(layer); err != nil {
+		return 0, err
+	}
+	if layer == LayerContent && in.Mode == proto.ModeBlank {
+		return 0, invalid("content is a playlist or a URL; blank is an intervention (with nothing set, a display shows the fallback graphic)")
+	}
 	if in.FadeMS < 0 || in.FadeMS > MaxFadeMS {
 		return 0, invalid("fade %dms must be between 0 and %dms", in.FadeMS, MaxFadeMS)
 	}
-	row := models.Scope{Key: key, Mode: in.Mode, FadeMS: in.FadeMS}
+	row := models.Scope{Key: key, Layer: layer, Mode: in.Mode, FadeMS: in.FadeMS}
 
 	var version int64
 	err = s.tx(ctx, func(tx *gorm.DB) error {
@@ -87,6 +108,10 @@ func (s *Service) SetScope(ctx context.Context, key string, in ScopeInput) (int6
 			}
 			row.PageURL, row.PageNavigate = u, in.PageNavigate
 		case proto.ModeBlank:
+			if in.BlankBlack && in.BlankAssetID != 0 {
+				return invalid("a blank is black or shows an image, not both")
+			}
+			row.BlankBlack = in.BlankBlack
 			if in.BlankAssetID != 0 {
 				var a models.Asset
 				if err := tx.Where("id = ?", in.BlankAssetID).Take(&a).Error; err != nil {
@@ -137,12 +162,15 @@ func checkPlayable(tx *gorm.DB, playlistID uint) error {
 	return nil
 }
 
-// ClearScope removes a scope's stored state, so the next wider scope (or
-// the built-in blank) takes over. It returns the global state version and
-// whether anything was cleared; clearing an unset scope changes nothing and
-// does not bump the version.
-func (s *Service) ClearScope(ctx context.Context, key string) (int64, bool, error) {
+// ClearScope removes one layer of a scope's stored state, so what is under
+// it (the content, a wider scope, or the fallback) shows. It returns the
+// global state version and whether anything was cleared; clearing an unset
+// layer changes nothing and does not bump the version.
+func (s *Service) ClearScope(ctx context.Context, key, layer string) (int64, bool, error) {
 	if _, _, err := ParseScopeKey(key); err != nil {
+		return 0, false, err
+	}
+	if err := checkLayer(layer); err != nil {
 		return 0, false, err
 	}
 	var (
@@ -150,7 +178,7 @@ func (s *Service) ClearScope(ctx context.Context, key string) (int64, bool, erro
 		cleared bool
 	)
 	err := s.tx(ctx, func(tx *gorm.DB) error {
-		res := tx.Where("scope_key = ?", key).Delete(&models.Scope{})
+		res := tx.Where("scope_key = ? AND layer = ?", key, layer).Delete(&models.Scope{})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -166,20 +194,78 @@ func (s *Service) ClearScope(ctx context.Context, key string) (int64, bool, erro
 	return version, cleared, err
 }
 
-// GetScope returns a scope's stored state, or ErrNotFound when it is unset.
-func (s *Service) GetScope(ctx context.Context, key string) (*models.Scope, error) {
+// GetScope returns one layer of a scope's stored state, or ErrNotFound
+// when it is unset.
+func (s *Service) GetScope(ctx context.Context, key, layer string) (*models.Scope, error) {
 	var sc models.Scope
-	if err := s.db.WithContext(ctx).Where("scope_key = ?", key).Take(&sc).Error; err != nil {
-		return nil, notFound(err, "scope "+key)
+	if err := s.db.WithContext(ctx).Where("scope_key = ? AND layer = ?", key, layer).Take(&sc).Error; err != nil {
+		return nil, notFound(err, "scope "+key+" "+layer)
 	}
 	return &sc, nil
 }
 
-// ListScopes returns every set scope ordered by key.
+// ListScopes returns every set scope layer ordered by key, content first.
 func (s *Service) ListScopes(ctx context.Context) ([]models.Scope, error) {
 	var out []models.Scope
-	err := s.db.WithContext(ctx).Order("scope_key").Find(&out).Error
+	err := s.db.WithContext(ctx).Order("scope_key, layer").Find(&out).Error
 	return out, err
+}
+
+// SetFallback sets the organization's fallback graphic, a ready image, or
+// black when assetID is 0. Every display's state carries it, so it bumps
+// the version; push to every display afterwards.
+func (s *Service) SetFallback(ctx context.Context, assetID uint) (int64, error) {
+	var version int64
+	err := s.tx(ctx, func(tx *gorm.DB) error {
+		var id *uint
+		if assetID != 0 {
+			var a models.Asset
+			if err := tx.Where("id = ?", assetID).Take(&a).Error; err != nil {
+				return notFound(err, fmt.Sprintf("asset %d", assetID))
+			}
+			if !a.Ready() || a.Kind != proto.KindImage {
+				return invalid("the fallback graphic %q must be a ready image", a.Name)
+			}
+			id = &assetID
+		}
+		if err := tx.Model(&models.Meta{}).Where("id = ?", models.MetaID).Update("fallback_asset_id", id).Error; err != nil {
+			return err
+		}
+		var err error
+		version, err = bump(tx)
+		return err
+	})
+	return version, err
+}
+
+// Fallback returns the fallback graphic's asset, or nil for black.
+func (s *Service) Fallback(ctx context.Context) (*models.Asset, error) {
+	var out *models.Asset
+	err := s.tx(ctx, func(tx *gorm.DB) error {
+		a, err := fallbackAsset(tx)
+		out = a
+		return err
+	})
+	return out, err
+}
+
+func fallbackAsset(tx *gorm.DB) (*models.Asset, error) {
+	var m models.Meta
+	if err := tx.Where("id = ?", models.MetaID).Take(&m).Error; err != nil {
+		return nil, fmt.Errorf("read meta: %w", err)
+	}
+	if m.FallbackAssetID == nil {
+		return nil, nil
+	}
+	var a models.Asset
+	err := tx.Where("id = ?", *m.FallbackAssetID).Take(&a).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (!a.Ready() || a.Kind != proto.KindImage)) {
+		return nil, nil // deletion is refused while set; treat anything else as black
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
 }
 
 // Targets returns the IDs of the displays a scope applies to (whether or
@@ -202,21 +288,29 @@ func (s *Service) Targets(ctx context.Context, key string) ([]string, error) {
 	return ids, err
 }
 
-// BuiltinBlank is the state of a display no scope covers: black.
-func BuiltinBlank(version int64) proto.State {
-	return proto.State{Version: version, Mode: proto.ModeBlank, FadeMS: proto.DefaultFadeMS}
+// FallbackState is the state of a display nothing is set for: blank,
+// showing the fallback graphic (nil for black).
+func FallbackState(version int64, fallback *proto.Asset) proto.State {
+	return proto.State{
+		Version: version, Mode: proto.ModeBlank, FadeMS: proto.DefaultFadeMS,
+		Layer: proto.LayerFallback, BlankAsset: fallback, Fallback: fallback,
+	}
 }
 
-// Effective resolves what a display should show:
+// Effective resolves what a display should show. Any intervention that
+// applies to the display beats any content, however narrow the content:
 //
-//  1. its display scope, if set;
-//  2. else, of the scopes set on the groups it belongs to, the one set most
-//     recently (highest SetVersion), so overlapping groups are
-//     most-recent-action-wins;
-//  3. else the all scope;
-//  4. else the built-in blank.
+//  1. the winning intervention, if any, carrying the winning content (if
+//     any) as what it covers;
+//  2. else the winning content;
+//  3. else the fallback state.
 //
-// The Version is the current global state version.
+// Within a layer, the winner is the display's own scope, else, of the
+// display's groups' scopes, the one set most recently (highest SetVersion),
+// so overlapping groups are most-recent-action-wins, else the all scope.
+//
+// Every state carries the fallback graphic, and its Version is the current
+// global state version.
 func (s *Service) Effective(ctx context.Context, displayID string) (proto.State, error) {
 	var st proto.State
 	err := s.tx(ctx, func(tx *gorm.DB) error {
@@ -241,19 +335,63 @@ func (s *Service) Effective(ctx context.Context, displayID string) (proto.State,
 		if err != nil {
 			return err
 		}
-		if sc, ok := winner(scopes, DisplayScope(d.ID)); ok {
-			st, err = s.build(tx, sc, version)
+		fa, err := fallbackAsset(tx)
+		if err != nil {
 			return err
 		}
-		st = BuiltinBlank(version)
+		var fallback *proto.Asset
+		if fa != nil {
+			p := toProtoAsset(*fa)
+			fallback = &p
+		}
+
+		var content, intervention []models.Scope
+		for _, sc := range scopes {
+			if sc.Layer == LayerIntervention {
+				intervention = append(intervention, sc)
+			} else {
+				content = append(content, sc)
+			}
+		}
+		var covered *proto.State
+		if sc, ok := winner(content, DisplayScope(d.ID)); ok {
+			c, err := s.build(tx, sc, fallback)
+			if err != nil {
+				return err
+			}
+			if c.Layer == proto.LayerContent {
+				covered = &c
+			}
+		}
+		var over *proto.State
+		if sc, ok := winner(intervention, DisplayScope(d.ID)); ok {
+			o, err := s.build(tx, sc, fallback)
+			if err != nil {
+				return err
+			}
+			// An intervention that cannot be shown leaves the content.
+			if o.Layer == proto.LayerIntervention {
+				over = &o
+			}
+		}
+		switch {
+		case over != nil:
+			st = *over
+			st.Content = covered
+		case covered != nil:
+			st = *covered
+		default:
+			st = FallbackState(0, fallback)
+		}
+		st.Version, st.Fallback = version, fallback
 		return nil
 	})
 	return st, err
 }
 
-// winner picks the scope that applies to a display from the scopes set on
-// its keys: the display scope, else the most recently set group scope, else
-// the all scope.
+// winner picks the scope that applies to a display from one layer's scopes
+// set on its keys: the display scope, else the most recently set group
+// scope, else the all scope.
 func winner(scopes []models.Scope, displayKey string) (models.Scope, bool) {
 	var group, all *models.Scope
 	for i := range scopes {
@@ -279,18 +417,21 @@ func winner(scopes []models.Scope, displayKey string) (models.Scope, bool) {
 	return models.Scope{}, false
 }
 
-// build turns a stored scope into the State a display receives.
+// build turns one stored scope layer into what it shows, with no Version,
+// Content, or Fallback (Effective adds those).
 //
 // SetScope and the playlist editors refuse every edit that would make a
-// stored scope unplayable, so the fallbacks here are for states reached some
-// other way (a row edited by hand, an asset deleted out from under a scope).
-// They show black rather than an error, and log why.
-func (s *Service) build(tx *gorm.DB, sc models.Scope, version int64) (proto.State, error) {
-	st := proto.State{Version: version, Mode: sc.Mode, FadeMS: sc.FadeMS}
+// stored scope unplayable, so the degraded result here is for states reached
+// some other way (a row edited by hand, an asset deleted out from under a
+// scope): the fallback state, logged, rather than an error.
+func (s *Service) build(tx *gorm.DB, sc models.Scope, fallback *proto.Asset) (proto.State, error) {
+	st := proto.State{Mode: sc.Mode, FadeMS: sc.FadeMS, Layer: sc.Layer}
 	st.FadeMS = st.Fade()
 	degrade := func(reason error) (proto.State, error) {
-		s.log.Warn("scope state cannot be shown; showing black", "scope", sc.Key, "reason", reason)
-		return proto.State{Version: version, Mode: proto.ModeBlank, FadeMS: st.FadeMS}, nil
+		s.log.Warn("scope state cannot be shown; showing the fallback", "scope", sc.Key, "layer", sc.Layer, "reason", reason)
+		fs := FallbackState(0, fallback)
+		fs.FadeMS = st.FadeMS
+		return fs, nil
 	}
 
 	switch sc.Mode {
@@ -329,10 +470,13 @@ func (s *Service) build(tx *gorm.DB, sc models.Scope, version int64) (proto.Stat
 				pa := toProtoAsset(a)
 				st.BlankAsset = &pa
 			case err == nil || errors.Is(err, gorm.ErrRecordNotFound):
-				s.log.Warn("blank image unavailable; showing black", "scope", sc.Key, "asset", *sc.BlankAssetID)
+				s.log.Warn("blank image unavailable; showing the fallback", "scope", sc.Key, "asset", *sc.BlankAssetID)
+				st.BlankAsset = fallback
 			default:
 				return proto.State{}, err
 			}
+		} else if !sc.BlankBlack {
+			st.BlankAsset = fallback
 		}
 	}
 	if err := st.Validate(); err != nil {

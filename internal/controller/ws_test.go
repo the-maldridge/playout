@@ -157,7 +157,7 @@ func (la *liveApp) waitOnline(t *testing.T, n int) {
 
 func (la *liveApp) set(t *testing.T, key, page string) {
 	t.Helper()
-	if _, err := la.svc.SetScope(t.Context(), key, service.ScopeInput{Mode: proto.ModePage, PageURL: page}); err != nil {
+	if _, err := la.svc.SetScope(t.Context(), key, service.LayerContent, service.ScopeInput{Mode: proto.ModePage, PageURL: page}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := la.live.PushScope(t.Context(), key); err != nil {
@@ -226,7 +226,7 @@ func TestPhase4Acceptance(t *testing.T) {
 		}
 		l2.quiet(t, 200*time.Millisecond)
 
-		if _, _, err := la.svc.ClearScope(t.Context(), service.DisplayScope("lobby-1")); err != nil {
+		if _, _, err := la.svc.ClearScope(t.Context(), service.DisplayScope("lobby-1"), service.LayerContent); err != nil {
 			t.Fatal(err)
 		}
 		la.live.PushScope(t.Context(), service.DisplayScope("lobby-1"))
@@ -379,7 +379,7 @@ func TestDisplayEditPushes(t *testing.T) {
 	for _, c := range lobby {
 		gid = gid*10 + uint(c-'0')
 	}
-	if _, err := la.svc.SetScope(t.Context(), service.GroupScope(gid), service.ScopeInput{Mode: proto.ModePage, PageURL: "https://lobby.example/"}); err != nil {
+	if _, err := la.svc.SetScope(t.Context(), service.GroupScope(gid), service.LayerContent, service.ScopeInput{Mode: proto.ModePage, PageURL: "https://lobby.example/"}); err != nil {
 		t.Fatal(err)
 	}
 	resp := la.PostFormValues("/displays/east/edit", url.Values{"name": {"East"}, "group_ids": {lobby}, "enabled": {"true"}})

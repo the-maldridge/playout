@@ -520,7 +520,7 @@ func TestPlaylistChangePushes(t *testing.T) {
 	if _, err := la.svc.AddItem(t.Context(), p.ID, got["a.jpg"].ID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := la.svc.SetScope(t.Context(), "all", scopePlaylist(p.ID)); err != nil {
+	if _, err := la.svc.SetScope(t.Context(), "all", service.LayerContent, scopePlaylist(p.ID)); err != nil {
 		t.Fatal(err)
 	}
 	token := createDisplay(t, la.App, "east")

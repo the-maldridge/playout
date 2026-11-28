@@ -109,17 +109,24 @@ type PlaylistItem struct {
 // TableName pins the table name.
 func (PlaylistItem) TableName() string { return "playlist_items" }
 
-// Scope is the desired state stored for one scope key: "all",
-// "group:<group id>", or "display:<display id>". A missing row means the scope is not set.
+// Scope is the desired state stored for one layer of one scope key: "all",
+// "group:<group id>", or "display:<display id>". Each key has a content
+// layer (a playlist or a page: what its displays normally show) and an
+// intervention layer (a playlist, page, or blank over the content until
+// cleared). A missing row means that layer of the scope is not set.
 type Scope struct {
 	Key          string `gorm:"column:scope_key;primaryKey;size:80"`
+	Layer        string `gorm:"primaryKey;size:16;not null;default:content"`
 	Mode         string `gorm:"size:16;not null"`
 	PlaylistID   *uint  `gorm:"index"`
 	EpochMS      int64  `gorm:"not null"`
 	PageURL      string `gorm:"size:2048"`
 	PageNavigate bool   `gorm:"not null"`
-	BlankAssetID *uint  `gorm:"index"`
-	FadeMS       int    `gorm:"not null"`
+	// BlankAssetID is a blank's image. When it is nil, the blank shows
+	// the fallback graphic, or black if BlankBlack is set.
+	BlankAssetID *uint `gorm:"index"`
+	BlankBlack   bool  `gorm:"not null;default:false"`
+	FadeMS       int   `gorm:"not null"`
 	// SetVersion is the global state version this scope was last set at.
 	// When a display is in several groups with scopes set, the scope with
 	// the highest SetVersion (the most recent action) wins. The counter is
@@ -141,6 +148,10 @@ type Meta struct {
 	// same transaction as every write that can change some display's
 	// effective state, and is the Version of every pushed State.
 	StateVersion int64 `gorm:"not null"`
+	// FallbackAssetID is the organization's fallback graphic: shown on a
+	// display nothing is set for, when content fails, and by a blank that
+	// names no image. Nil means black.
+	FallbackAssetID *uint
 }
 
 // TableName pins the table name.
