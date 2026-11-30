@@ -1,4 +1,4 @@
-// Package proto is the wire protocol between the playout controller and its
+// Package proto is the wire protocol between the Playout controller and its
 // players: the state a display should show, the messages that carry it, and
 // the playlist position function both sides (and the shell page) agree on.
 //

@@ -6,7 +6,7 @@ func TestControllerURLs(t *testing.T) {
 	for _, tc := range []struct{ in, ws, http string }{
 		{"http://ctl:8080", "ws://ctl:8080/ws/display", "http://ctl:8080"},
 		{"https://ctl.example/", "wss://ctl.example/ws/display", "https://ctl.example"},
-		{"wss://ctl.example/signage/", "wss://ctl.example/signage/ws/display", "https://ctl.example/signage"},
+		{"wss://ctl.example/playout/", "wss://ctl.example/playout/ws/display", "https://ctl.example/playout"},
 		{"ws://10.0.0.5:80?x=1", "ws://10.0.0.5:80/ws/display?x=1", "http://10.0.0.5:80"},
 	} {
 		if got, err := SocketURL(tc.in); err != nil || got != tc.ws {

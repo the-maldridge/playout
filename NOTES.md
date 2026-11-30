@@ -5,8 +5,6 @@ deviations from the design, and a log per phase.
 
 ## Deviations from DESIGN.md
 
-- **Module path** is `github.com/the-maldridge/playout`, not `signage`. The
-  repository was initialised with it before the design was handed over.
 - **Theme** is `github.com/the-maldridge/webapp-bulma` (`WithTheme("bulma")`),
   not `theme/builtin`. The owner asked for the Bulma theme on all admin
   screens.
@@ -195,7 +193,7 @@ deviations from the design, and a log per phase.
   (`PLAYOUT_MAX_UPLOAD_BYTES`, default 1 GiB, plus 1 MiB of framing).
   The limit has to hold before routing, because the CSRF check reads form
   bodies before authentication (finding 11). Until the framework had the
-  option, playout raised the global limit and wrapped `a.Handler` to
+  option, Playout raised the global limit and wrapped `a.Handler` to
   lower it again.
 - **Uploads are not spooled.** webapp's CSRF check reads the token from
   the front of a multipart form and replays it, and the upload handler
@@ -365,7 +363,7 @@ deviations from the design, and a log per phase.
   display sockets' last-seen writes and the ingest worker finish first.
   Without it, stopping a controller with players connected logged `sql:
   database is closed` (found in the Phase 6 smoke test). Until the
-  framework had the hook, playout carried its own copy of `Run`
+  framework had the hook, Playout carried its own copy of `Run`
   (finding 12).
 - **A control post waits for the switch**, up to the hub's 5 s ready
   timeout, before redirecting. That is well inside webapp's default 45 s
@@ -429,8 +427,7 @@ deviations from the design, and a log per phase.
     cuts in without a fade.
 - **Player flags.**
   - The cache defaults to `os.UserCacheDir()/playout-player`
-    (`~/.cache/playout-player`), not `signage-player`, matching the
-    project name.
+    (`~/.cache/playout-player`).
   - Added: `-watch-state-file` (polls every 250 ms; a change applies
     once two reads agree, so a half-written file is not shown, and an
     invalid file is logged once and skipped); `-selftest` and
@@ -782,7 +779,7 @@ option. An application with one upload route has to choose between:
   of any POST that carries a CSRF cookie, before authentication, so this
   limit applies to anonymous clients.
 
-playout raises the global limit and wraps `a.Handler` to lower it again
+Playout raises the global limit and wraps `a.Handler` to lower it again
 (see Deviations). A per-route limit, or `blob.PutHandler` owning its own
 limit, would remove the wrapper. Relatedly, the CSRF check's multipart
 parse spools to `os.TempDir`, not to a directory the blob service chooses.
@@ -798,7 +795,7 @@ hijacked connections, and it knows nothing of a module's background
 goroutines. Anything those goroutines write after it returns fails against
 a closed database.
 
-playout replaces `Run` (see Deviations). A module shutdown hook (an
+Playout replaces `Run` (see Deviations). A module shutdown hook (an
 `io.Closer` the app calls between the two), or `Run` taking the steps as
 options, would remove the copy.
 
@@ -845,7 +842,7 @@ the module source (`core/webview_linux.go`, `core/throttle_linux.go`).
   (JSC), D-Bus machine-id warnings in a session without one, and "Failed
   to load cookie file" with `Ephemeral`.
 
-### 14. ~~Gap: the framework playout needs is not published~~ (fixed: webapp v0.0.3, webapp-bulma v0.0.4)
+### 14. ~~Gap: the framework Playout needs is not published~~ (fixed: webapp v0.0.3, webapp-bulma v0.0.4)
 
 Found in Phase 10 by following the README from fresh clones. GitHub's
 webapp `master` (`3b8ae1d`) has no `webapp/blob`; it is in the owner's
@@ -868,7 +865,7 @@ Built:
 - `cmd/controller`, which boots the webapp app with SQLite under
   `PLAYOUT_DATA_DIR`, the Bulma theme, auth installed, bootstrap admin, and
   login/logout.
-- `GET /` renders `@playout/home.p2` ("Signage controller").
+- `GET /` renders `@playout/home.p2` (then titled "Signage controller"; now "Playout").
 - Placeholder `cmd/player` and `cmd/fakeplayer`.
 - `Makefile` (`all fmt vet build test player-nocgo run-controller clean`),
   `.gitignore`, `AGENTS.md`, this file, and a copy of `DESIGN.md`.
@@ -1586,7 +1583,7 @@ Built:
 - fakeplayer `Config.Status`, a hook to edit each status (tests).
 - `make build-controller`, `make build-player-all`.
 - `README.md`: building (with the workspace), controller packages and
-  every configuration key (playout's and the framework's), TLS proxying
+  every configuration key (Playout's and the framework's), TLS proxying
   with WebSockets, a systemd unit for the controller; display-host
   packages (Debian and Void), adding a display, player flags, `cage`, a
   systemd unit starting `cage` on tty1; operating notes.
@@ -1616,7 +1613,7 @@ Verified:
   - Display added through the pages; the cross-built
     `player-linux-amd64` run exactly as written (`cage -d --`, the three
     environment variables, default cache), with a fresh `HOME` standing
-    in for the `signage` user: connected, cached under
+    in for the `playout` user: connected, cached under
     `~/.cache/playout-player`, showed the playlist; the Displays page
     showed it online.
   - **Not followed:** the systemd units. This machine runs runit, and
@@ -1703,7 +1700,7 @@ bar is faint on a light tab bar.
 
 The outstanding webapp findings were fixed in the framework (webapp
 `85e9a49`..`539dbd8`, one commit per finding; webapp-bulma `72e0f4a` for
-the flash notification) and playout adopted the fixes:
+the flash notification) and Playout adopted the fixes:
 
 - **Body limits (11).** `webapp.WithRouteBodyLimit(POST, /media/upload, …)`
   replaces the raised global limit and the `limitBodies` wrapper.
@@ -1743,7 +1740,7 @@ No code changes were needed. Two v0.0.3 changes affect a deployment:
 
 - **The CSRF cookie is renamed** from `csrf_token` to the
   prefix-derived name (`Service.CSRFName()`). Admin forms left open across
-  the upgrade fail CSRF once (403); reloading fixes them. playout's tests
+  the upgrade fail CSRF once (403); reloading fixes them. Playout's tests
   already read `CSRFName()`, and players use bearer tokens, which skip CSRF.
 - **Disabling an account refuses its API tokens.** Display tokens belong
   to `display-` identities with no account, so they are unaffected.
@@ -1803,3 +1800,158 @@ lockout guards, sign in as the new account, disable). Smoke test on the
 binary: an Override-only account sees Override and the dashboard in the
 nav, and gets 403 elsewhere. `GOWORK=off go build ./...` still passes;
 nothing here needs a framework change.
+
+### Void Linux display host (runit)
+
+Built: a README section running the player at boot on Void, next to the
+systemd unit. It is a runit service (`/etc/sv/playout`, renamed from
+`playout-player`) that starts `cage` as `_playout` through `seatd`, plus a
+`vlogger` log
+service. The service has no PAM login session, so these choices follow:
+- **Seat:** seatd, forced with `LIBSEAT_BACKEND=seatd`, because
+  elogind's libseat backend needs a session.
+- **Runtime directory:** the run script creates `XDG_RUNTIME_DIR` itself.
+- **Groups:** `_seatd` and `video` are passed to `chpst -u`, since chpst
+  drops unlisted supplementary groups. `video` was added after the
+  owner's first run on hardware failed EGL setup with "permission
+  denied": Mesa opens `/dev/dri` itself, not through seatd.
+- **Environment:** `HOME` is set so the cache lands under `~_playout`
+  (`/var/lib/playout-player`).
+- **Ordering:** there is no network-online target in runit; the player
+  resumes from its cache and keeps retrying the controller.
+
+Verified on this (Void) machine:
+- The documented run script passes `sh -n`.
+- `cage` 0.3.0's `-d` flag exists.
+- The installed libseat has both the seatd and logind backends and reads
+  `LIBSEAT_BACKEND`.
+- `chpst -u user:group:group…` sets the listed groups and drops the
+  others (its man page).
+- `socklog-unix`, `nanoklogd`, `vlogger` and `svlogtail` exist.
+
+Not verified: the service has not been run. This machine uses elogind
+and has no seatd, and installing services needs root.
+
+### Name: Playout, not signage
+
+The project is **Playout**. "Signage" remains only where it names the kind
+of system ("a digital signage system").
+- **Site title:** `SiteTitle` was "Signage controller"; it is now
+  "Playout", in every page title and the navbar brand.
+- **README:** examples use `playout.example.org` and a `playout` user
+  instead of `signage`.
+- **DESIGN.md:** names the project and its module path, and gives the
+  cache as `playout-player`. The two NOTES deviations that recorded those
+  differences are removed.
+- **Tests:** the URL test's path prefix is `/playout/`.
+
+Verified: `make all`.
+
+"Playout" is capitalized where it names the project: prose, the site
+title, the player window and shell titles, and the systemd unit
+descriptions. Lower case stays where it is an identifier in use:
+- the module path, packages and paths;
+- the `playout` template and static namespaces and the permission module
+  (shown as `PLAYOUT:*`);
+- the `PLAYOUT_*` environment variables;
+- the `playout` system user (systemd), `_playout` (Void), and
+  `StateDirectory`;
+- the checkout directory.
+
+### Display host requirements (from a Chromebit trial)
+
+The owner ran the Void runit service on an Asus Chromebit (RK3288,
+Mali-T760, armv7l, **musl**, Mesa 26.2.8, cage 0.3.1).
+- **Groups:** seatd worked once `video` was added (see the Void entry).
+- **Crash:** `cage` then segfaulted in a loop. It crashed with `foot`
+  instead of the player, and `eglinfo -B` crashed too, even with
+  `LIBGL_ALWAYS_SOFTWARE=1`. So the fault is in Mesa on that machine,
+  not in Playout. `WLR_RENDERER=pixman` let `cage` run. Not debugged
+  further; the owner will reinstall the Chromebits with glibc.
+- **On glibc** (same hardware, reinstalled), `eglinfo -B` works without
+  `LIBGL_ALWAYS_SOFTWARE` and reports panfrost; only the X11 platforms
+  fail, as expected without an X server. The crash is specific to musl,
+  most likely musl's 128 KiB default thread stack in Mesa. No backtrace
+  was taken.
+- **README:** now has a troubleshooting note on `pixman` and
+  `LIBGL_ALWAYS_SOFTWARE`.
+
+Found while checking whether the player could run there:
+- **musl is not supported.** purego's fake cgo hard-codes glibc names
+  (`libc.so.6`, `libpthread.so.0`, `libdl.so.2`), and the binary asks
+  for a glibc loader. The README's display-host requirements now say
+  glibc.
+- **armv7 builds**, with `GOARCH=arm GOARM=7` and `CGO_ENABLED=0`.
+  - The binary asks for `/lib/ld-linux.so.3`. Void's armv7l `glibc`
+    package ships it as a link to `ld-linux-armhf.so.3` (checked in the
+    package's file list).
+  - The ELF float-ABI flag is unset; glibc accepts that. purego passes
+    floats in VFP registers unless `goarmsoftfp`, which matches hard
+    float.
+  - `go test ./internal/player/ ./internal/proto/` passes for
+    `GOARCH=arm` under `qemu-arm` with that glibc as the sysroot.
+- **Void armv7l has the packages:** `libwebkit2gtk41` 2.50.4, `cage`,
+  GStreamer and `mesa-dri` (from the repository index).
+- **purego** lists linux/arm as tier 2: best effort, and no structs by
+  value.
+- **glaze on 32-bit:** one ABI bug, in code the player doesn't use. It
+  declares `g_memdup2`'s `gsize` as `uint64`, which shifts the argument
+  registers on 32-bit ARM. That path only runs for custom URI schemes,
+  and the player registers none. `g_signal_connect_data`'s `gulong`
+  return is also declared `uint64`, and the player ignores it.
+  `GdkGeometry` has the same layout on 32-bit.
+- **Not verified:** the player hasn't run on real armv7 hardware, and
+  WebKit's software rendering hasn't been tested on it.
+
+### Void setup script
+
+Built: `contrib/void/setup-player.sh`, which sets up a glibc Void display
+host as root. It replaces the manual Void steps in the README.
+- **Names:** the service is `playout` and the user is `_playout` (Void's
+  convention for system accounts), with home `/var/lib/playout-player`.
+  The systemd example keeps `playout`.
+- **Steps:** it refuses musl, installs the packages, creates the user,
+  installs the player and runs `-version` (so a wrong-architecture binary
+  fails here), writes `player.env` with shell-quoted values, writes
+  `run` and `log/run` (each through a `.new` file and rename), enables
+  seatd and the log services, removes `agetty-tty1`, and links or
+  restarts `playout`.
+- **Prompts:** any of the three values not in the environment is asked
+  for, the token without echo.
+- **Re-runs** keep `player.env` unless all three values are given.
+- **Extra settings:** since the run script sources `player.env`, settings
+  such as `WLR_RENDERER=pixman` go there rather than into the generated
+  script.
+
+Verified:
+- `shellcheck -s sh` is clean.
+- Dry runs with stubbed `xbps-install`, `useradd`, `chown` and `sv`, and
+  paths rewritten into a scratch root:
+  - a first run writes the expected `player.env`; a token containing `'`
+    round-trips through `.`;
+  - a re-run keeps `player.env` and restarts the service;
+  - with no values and no terminal it stops before installing anything;
+  - existing (and dangling) service links are left alone.
+
+Not verified: a run on a real Void host as root.
+
+### Chromebit on glibc: first run
+
+The owner's Chromebit, reinstalled with glibc and set up with the script:
+the player connected and showed still images. Two apparent problems, both
+explained:
+- **Web pages:** the test page was Google, which refuses framing. That
+  is expected; such pages need full navigation (see the README).
+  - `glib-networking` was already installed on the device, pulled in by
+    another package.
+  - Void's `libwebkit2gtk41` doesn't depend on it (checked in the
+    armv7l repository index), and without it WebKit can't load
+    `https://` pages. So it is now listed explicitly in the setup script
+    and the README's package lists.
+- **Cursor:** cage 0.3.0 (`seat.c`, read upstream) draws a cursor only
+  while the seat has a pointer device. The device had one attached.
+  Without one, cage shows no cursor.
+  - With one attached, the client chooses the cursor once cage sends
+    pointer-enter on map. The shell's `cursor: none` only takes effect
+    after a pointer event over the page.
+  - Left as is: a sign has no pointer attached.

@@ -1,4 +1,4 @@
-# playout
+# Playout
 
 Digital signage. A **controller** (a web application) decides what every
 screen shows; **players** (one per screen) show it, in sync, from a local
@@ -27,7 +27,7 @@ git clone https://github.com/the-maldridge/playout
 cd playout
 ```
 
-To work on the framework alongside playout, clone webapp, webapp-bulma,
+To work on the framework alongside Playout, clone webapp, webapp-bulma,
 and authware beside it and run `go work init . ../webapp ../webapp-bulma
 ../authware`; the workspace then builds against those checkouts.
 
@@ -77,7 +77,7 @@ use a WebSocket at `/ws/display`, so the proxy must pass WebSocket
 upgrades. Caddy does by default:
 
 ```
-signage.example.org {
+playout.example.org {
 	reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -104,7 +104,7 @@ PLAYOUT_BOOTSTRAP_PASSWORD=<a strong password>
 
 ```ini
 [Unit]
-Description=playout controller
+Description=Playout controller
 After=network-online.target
 Wants=network-online.target
 
@@ -151,9 +151,25 @@ A change applies when the account next signs in.
 
 ## Display host
 
+### Requirements
+
+- **glibc.** The player loads WebKit without CGo, through a library that
+  asks for glibc by name (`libc.so.6`, `libdl.so.2`). It does not start
+  on musl (Alpine, Void's musl images).
+- **Architecture.**
+  - amd64 and arm64 are built by `make build-player-all` and tested.
+  - 32-bit ARM (armv7, hard-float) builds with `CGO_ENABLED=0 GOOS=linux
+    GOARCH=arm GOARM=7 go build -o bin/player-linux-armv7 ./cmd/player`.
+    It is untested on hardware: its unit tests pass under qemu, and the
+    loader it asks for (`/lib/ld-linux.so.3`) exists on Void's armv7l
+    glibc as a link to `ld-linux-armhf.so.3`. Other distributions may
+    lack that link.
+
 ### Packages
 
 - WebKitGTK (the 4.1 API; 4.0 and 6.0 are also found) and GTK.
+- `glib-networking`, WebKit's TLS support. Without it no `https://` page
+  loads. Void's WebKit package doesn't depend on it.
 - GStreamer with plugins for H.264 video and AAC audio, which is what the
   controller transcodes video to.
 - `cage`, a kiosk compositor that shows one application full screen. The
@@ -162,11 +178,11 @@ A change applies when the account next signs in.
 Debian/Ubuntu/Raspberry Pi OS:
 
 ```sh
-apt install libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+apt install libwebkit2gtk-4.1-0 glib-networking gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-libav cage
 ```
 
-Void: `xbps-install libwebkit2gtk41 gst-plugins-base1 gst-plugins-good1
+Void: `xbps-install libwebkit2gtk41 glib-networking gst-plugins-base1 gst-plugins-good1
 gst-plugins-bad1 gst-libav cage`.
 
 ### Adding a display
@@ -179,7 +195,7 @@ player using the old one.
 ### Running the player
 
 ```sh
-PLAYOUT_CONTROLLER=https://signage.example.org \
+PLAYOUT_CONTROLLER=https://playout.example.org \
 PLAYOUT_DISPLAY_ID=lobby-1 \
 PLAYOUT_DISPLAY_TOKEN=<the token> \
 cage -- player
@@ -202,12 +218,12 @@ Under `cage` the player fills the screen. Its logs go to standard error.
 ### systemd (start at boot)
 
 This runs `cage` and the player on the first console, as an unprivileged
-user `signage` (`useradd -m signage`), instead of a login prompt.
+user `playout` (`useradd -m playout`), instead of a login prompt.
 
-`/etc/playout/player.env` (mode 0600, owned by `signage`):
+`/etc/playout/player.env` (mode 0600, owned by `playout`):
 
 ```sh
-PLAYOUT_CONTROLLER=https://signage.example.org
+PLAYOUT_CONTROLLER=https://playout.example.org
 PLAYOUT_DISPLAY_ID=lobby-1
 PLAYOUT_DISPLAY_TOKEN=<the token>
 ```
@@ -216,13 +232,13 @@ PLAYOUT_DISPLAY_TOKEN=<the token>
 
 ```ini
 [Unit]
-Description=playout player (cage kiosk on tty1)
+Description=Playout player (cage kiosk on tty1)
 After=systemd-user-sessions.service plymouth-quit-wait.service network-online.target
 Wants=network-online.target
 Conflicts=getty@tty1.service
 
 [Service]
-User=signage
+User=playout
 PAMName=login
 TTYPath=/dev/tty1
 UtmpIdentifier=tty1
@@ -246,6 +262,61 @@ systemctl disable getty@tty1.service
 systemctl enable --now playout-player
 systemctl set-default graphical.target
 ```
+
+### Void Linux (runit, start at boot)
+
+Void has no systemd. On a glibc install, `contrib/void/setup-player.sh`
+sets the display host up as root:
+
+```sh
+PLAYOUT_CONTROLLER=http://controller.lan:8080 PLAYOUT_DISPLAY_ID=lobby-1 \
+    ./setup-player.sh player-linux-arm64      # or -amd64, -armv7
+```
+
+It asks for any value not given, the token without echo. Then it:
+- installs WebKitGTK, `glib-networking`, GStreamer, `cage`, `seatd` and `socklog-void`;
+- creates the system user `_playout` (home `/var/lib/playout-player`,
+  where the cache lives);
+- installs the player as `/usr/local/bin/playout-player` and checks that
+  it runs (`-version`);
+- writes `/etc/playout/player.env` (mode 0600, owned by `_playout`);
+- writes the runit service `/etc/sv/playout` and its log service;
+- enables `seatd`, the log services and `playout`, and removes the login
+  prompt on tty1.
+
+The service runs `cage`, and the player inside it, as `_playout`.
+`seatd` gives `cage` the screen and input devices without a login
+session.
+
+Running the script again is safe. It updates the player and the service.
+It rewrites `player.env` only when all three values are given.
+
+Notes:
+
+- **Groups.** `chpst` drops every supplementary group it is not given, so
+  the run script lists them. Adding `_playout` to them in `/etc/group` is
+  not enough.
+  - `_seatd` may use seatd's socket.
+  - `video` is needed because Mesa (EGL) opens the `/dev/dri` devices
+    itself, not through seatd. Without it, `cage` fails to initialize
+    EGL with "permission denied".
+- **elogind.** The run script sets `LIBSEAT_BACKEND=seatd`, so `cage`
+  stays on seatd even on a machine that also runs elogind. elogind's
+  backend needs a login session, which a service does not have.
+- **Extra settings.** `player.env` is sourced by the run script, and every
+  variable in it reaches `cage` and the player. Quote values the shell
+  way.
+- **GPU driver crashes.** If `cage` dies with a segmentation fault and
+  `eglinfo -B` (from `mesa-demos`) crashes too, the fault is in the
+  machine's Mesa driver. Add `WLR_RENDERER=pixman` to `player.env` so
+  `cage` renders on the CPU. WebKit uses EGL as well, so check that
+  `LIBGL_ALWAYS_SOFTWARE=1 eglinfo -B` runs; if it does, add
+  `LIBGL_ALWAYS_SOFTWARE=1` too. Both are slower, noticeably so for video.
+- **Restarts.** runit restarts the player whenever it exits. The service
+  doesn't wait for the network; the player shows its cached state and
+  retries the controller until it connects.
+- **Logs.** `svlogtail daemon | grep playout`.
+- **Changes.** After editing `player.env`, run `sv restart playout`.
 
 The display appears as online on the controller's Displays page within a
 few seconds. A display that is connected but has sent no status for 20 s

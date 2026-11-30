@@ -58,7 +58,7 @@ func NewWindow(o WindowOptions) (*Window, error) {
 	}
 	title := o.Title
 	if title == "" {
-		title = "playout"
+		title = "Playout"
 	}
 	wv.SetTitle(title)
 	if o.Width > 0 && o.Height > 0 {

@@ -1,6 +1,6 @@
-# Digital Signage System: DESIGN.md
+# Playout: DESIGN.md
 
-Build spec for a digital signage system. A **controller** (a server-rendered web app built on `github.com/the-maldridge/webapp`) drives any number of **players**. Each player is a small CGo-free Go program that shows a full-screen WebView (`github.com/crgimenes/glaze`).
+Build spec for Playout, a digital signage system. A **controller** (a server-rendered web app built on `github.com/the-maldridge/webapp`) drives any number of **players**. Each player is a small CGo-free Go program that shows a full-screen WebView (`github.com/crgimenes/glaze`).
 
 Read this whole file once. Then work through the phases in order. Each phase has a Goal, Deliverables, and Acceptance checks. A phase is done only when every Acceptance item passes. Do not start the next phase before that.
 
@@ -45,7 +45,7 @@ Shared code lives in `internal/proto` and imports only the standard library.
 - Standard library plus: `webapp` (and what it pulls in), `github.com/coder/websocket`, `github.com/crgimenes/glaze`. Anything else needs a written reason in `NOTES.md`.
 - No npm, no JS build step, no frontend framework. The admin UI is server-rendered pongo2 templates through webapp's theme and view machinery. The only hand-written JS is the player's shell page and, if needed, a few lines of fetch-and-swap for live status.
 - Keep logic that has no HTTP in it (state resolution, hub, ingest) free of framework imports, so it can be unit-tested directly.
-- Default module path: `signage` (rename later with a single `go mod edit -module`).
+- Module path: `github.com/the-maldridge/playout`.
 
 ## 1. Goals
 
@@ -86,7 +86,7 @@ Shared code lives in `internal/proto` and imports only the standard library.
 ## 3. Repository layout (guidance; follow webapp's conventions where they differ and note it)
 
 ```
-signage/
+playout/
   go.mod  Makefile  AGENTS.md  NOTES.md  DESIGN.md  README.md
   cmd/
     controller/main.go
@@ -271,7 +271,7 @@ The dashboard's status refresh may be a meta refresh or a small fetch that swaps
 
 ### 6.1 Config (flags, env fallback)
 
-`-controller` (ws/wss URL), `-id`, `-token`, `-cache` (default `~/.cache/signage-player`), `-debug`, `-state-file` (debug: apply a state JSON with no controller).
+`-controller` (ws/wss URL), `-id`, `-token`, `-cache` (default `~/.cache/playout-player`), `-debug`, `-state-file` (debug: apply a state JSON with no controller).
 
 ### 6.2 Connection and clock sync
 
@@ -340,7 +340,7 @@ Each phase is sized for one focused session. Start each by re-reading its **Read
 
 **Deliverables:**
 1. `go.mod`, `Makefile` (`all`, `fmt`, `vet`, `build`, `test`, `player-nocgo`, `run-controller`), `.gitignore`.
-2. `cmd/controller/main.go` that boots a webapp app with SQLite under `DATA_DIR`, serves a themed `GET /` page ("Signage controller") using `theme/builtin`, and shuts down cleanly.
+2. `cmd/controller/main.go` that boots a webapp app with SQLite under `DATA_DIR`, serves a themed `GET /` page ("Playout") using `theme/builtin`, and shuts down cleanly.
 3. A test in `internal/controller` that boots the app through `webapptest` and asserts `GET /` returns 200 and contains the page title.
 4. `AGENTS.md` for this project, modeled on webapp's: commands, module graph, task index to the phases below, invariants (CGo boundary, `NoBridge`, state versioning), and don'ts.
 5. `NOTES.md` with a `## Framework findings` section answering each question below with the `go doc` command or file you used:

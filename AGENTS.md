@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-This repository is **playout**, a digital signage system. A **controller** (a
+This repository is **Playout**, a digital signage system. A **controller** (a
 server-rendered webapp application) drives any number of **players** (CGo-free
 Go programs that show a full-screen glaze WebView). `DESIGN.md` is the build
 spec, worked through in phases. `NOTES.md` records framework findings,
@@ -69,7 +69,7 @@ missing. Consequences:
 - **Never commit `go.work` or `go.work.sum`.** They name directories that exist
   only on this machine. `.gitignore` covers both.
 - `GOWORK=off go build ./...` resolves the published releases instead, and
-  passes today; keep it passing on `master`. Once playout uses an
+  passes today; keep it passing on `master`. Once Playout uses an
   unreleased framework API, that build fails until the framework is tagged.
   When it is, bump `go.mod` (`go get
   github.com/the-maldridge/webapp@vX.Y.Z`) so a clone without the siblings
@@ -96,6 +96,10 @@ One Go module, `github.com/the-maldridge/playout`.
   needs it depends on `"ws"` by name and asserts an interface it declares,
   because `ws` imports `displays`; don't import `modules/ws` from a module
   it depends on.
+
+`contrib/void/setup-player.sh` sets up a Void (glibc) display host: the
+runit service `playout`, user `_playout`. Keep it `shellcheck -s sh`
+clean, and keep the README's Void section in step with it.
 
 External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authware`
 (local checkouts through `go.work`; see "Workspace" above),

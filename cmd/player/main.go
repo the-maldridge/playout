@@ -118,7 +118,7 @@ func run() (int, error) {
 
 	exit := 0
 	win, err = player.NewWindow(player.WindowOptions{
-		Title: "playout player", Width: *width, Height: *height, Debug: *debug, Headless: *headless,
+		Title: "Playout player", Width: *width, Height: *height, Debug: *debug, Headless: *headless,
 		OnNavigation: func(e glaze.NavigationEvent) {
 			if e.Kind == glaze.NavigationFailed {
 				log.Warn("navigation failed", "url", e.URL, "error", e.Err)

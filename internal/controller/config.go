@@ -1,4 +1,4 @@
-// Package controller assembles the playout controller: a webapp application
+// Package controller assembles the Playout controller: a webapp application
 // whose modules administer displays, media, playlists, and what each display
 // is showing.
 package controller
@@ -17,7 +17,7 @@ import (
 const EnvPrefix = "PLAYOUT"
 
 // SiteTitle is what the admin pages call the application.
-const SiteTitle = "Signage controller"
+const SiteTitle = "Playout"
 
 // Config holds the controller's own settings. The framework's settings
 // (address, database, session key, debug) are read by webapp itself under the

@@ -1,4 +1,4 @@
-// Command controller serves the playout admin UI and drives the players.
+// Command controller serves the Playout admin UI and drives the players.
 package main
 
 import (
