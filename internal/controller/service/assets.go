@@ -34,6 +34,8 @@ type FinishedAsset struct {
 	Ext          string
 	Bytes        int64
 	DurMS        int64
+	Width        int // images: the stored size as shown; 0 if unknown
+	Height       int
 }
 
 func validSHA(sum string) bool {
@@ -55,8 +57,8 @@ func (f FinishedAsset) validate() error {
 	if f.Ext == "" || strings.ContainsAny(f.Ext, "./\\") {
 		return invalid("bad extension %q", f.Ext)
 	}
-	if f.Bytes < 0 || f.DurMS < 0 {
-		return invalid("negative size or duration")
+	if f.Bytes < 0 || f.DurMS < 0 || f.Width < 0 || f.Height < 0 {
+		return invalid("negative size, duration, or dimensions")
 	}
 	return nil
 }
@@ -94,6 +96,7 @@ func (s *Service) FinishAsset(ctx context.Context, id uint, f FinishedAsset) (a 
 		}
 		row.SHA256, row.SourceSHA256, row.Kind, row.Ext = &sum, &src, f.Kind, f.Ext
 		row.Bytes, row.DurMS = f.Bytes, f.DurMS
+		row.Width, row.Height = f.Width, f.Height
 		row.Status, row.Error, row.UploadKey = models.AssetReady, "", ""
 		if err := tx.Save(&row).Error; err != nil {
 			return err
@@ -102,6 +105,51 @@ func (s *Service) FinishAsset(ctx context.Context, id uint, f FinishedAsset) (a 
 		return nil
 	})
 	return a, duplicate, err
+}
+
+// ErrContentExists is returned by RefitAsset when another asset already has
+// the new file's content.
+var ErrContentExists = errors.New("another asset has this content")
+
+// RefitAsset records a ready image's size and, if f.SHA256 differs from
+// its stored file's, makes f its stored file (ingest resized it). The
+// asset keeps its SourceSHA256, so uploading the original again still
+// finds it. A new file changes the states of every display showing the
+// asset, so it bumps the version; the caller pushes. It reports whether
+// the file changed, and ErrContentExists if another asset has f's
+// content.
+func (s *Service) RefitAsset(ctx context.Context, id uint, f FinishedAsset) (changed bool, err error) {
+	f.Kind = proto.KindImage
+	if err := f.validate(); err != nil {
+		return false, err
+	}
+	err = s.tx(ctx, func(tx *gorm.DB) error {
+		var row models.Asset
+		if err := tx.Where("id = ?", id).Take(&row).Error; err != nil {
+			return notFound(err, fmt.Sprintf("asset %d", id))
+		}
+		if !row.Ready() || row.Kind != proto.KindImage {
+			return invalid("asset %d is not a ready image", id)
+		}
+		if *row.SHA256 != f.SHA256 {
+			var n int64
+			if err := tx.Model(&models.Asset{}).Where("sha256 = ? AND id <> ?", f.SHA256, id).Count(&n).Error; err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrContentExists
+			}
+			sum := f.SHA256
+			row.SHA256, row.Ext, row.Bytes = &sum, f.Ext, f.Bytes
+			changed = true
+			if _, err := bump(tx); err != nil {
+				return err
+			}
+		}
+		row.Width, row.Height = f.Width, f.Height
+		return tx.Save(&row).Error
+	})
+	return changed, err
 }
 
 // AdoptDuplicateSource checks whether a ready asset was made from an upload

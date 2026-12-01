@@ -176,7 +176,8 @@ deviations from the design, and a log per phase.
   is not stable across ffmpeg versions, so a repeat video upload could not
   be caught by the output hash alone.
   - `Asset.SourceSHA256` records the hash of the uploaded file; for an image
-    it equals `SHA256`.
+    stored as uploaded it equals `SHA256` (a resized image's differs; see
+    "Images resized at ingest").
   - The worker checks it before transcoding, so a repeat video upload costs
     no transcode. The duplicate's processing row is deleted and the existing
     asset kept.
@@ -2056,3 +2057,53 @@ Owner's decisions so far: images will be resized at ingest to fit
 1920x1080, with ffmpeg. With priming, that is for decode time and
 memory (a 16 MP photo takes seconds to decode on the Chromebit), not
 for the fade itself.
+
+### Images resized at ingest
+
+An uploaded image larger than 1920x1080 as shown is stored resized to fit
+(`media.MaxImageWidth`, `MaxImageHeight`), keeping its aspect and format
+(JPEG at `-q:v 2`, PNG, WebP at quality 90), with lanczos scaling. One that
+fits is stored as uploaded, EXIF and all.
+- **Sizes are recorded.** `Asset.Width`/`Height` (new columns, added by
+  AutoMigrate, default 0) are the stored size as shown; 0 means not
+  measured.
+- **EXIF orientation is read in Go** (`jpegOrientation`, a small APP1/TIFF
+  reader) and applied as explicit filters with `-noautorotate`. ffmpeg 6.1
+  applies JPEG orientation by itself, but older releases (Debian's 5.x) do
+  not, and ffprobe reports the raw size either way. The filter table
+  (2 `hflip` … 8 `transpose=2`) was checked against ImageMagick's
+  `-auto-orient`, and `TestImageOrientation` checks all eight by where a
+  marked corner lands. A re-encoded file has no EXIF, so it is not turned
+  twice.
+- **Dedupe still works on the upload.** The resized file has its own
+  `SHA256`; `SourceSHA256` is the upload's, so uploading the same photo
+  again is caught before any resizing.
+- **Without ffmpeg or ffprobe**, or when ffmpeg cannot read or resize an
+  image, it is stored as uploaded and a warning logged (once, for a
+  missing ffmpeg). DESIGN 5.5's "images still work" holds.
+- **Images already stored are resized on start.** `Library.QueueUnmeasured`
+  (called by `New`, only when ffmpeg is present) queues every ready image
+  with no recorded size as a refit job on the ingest worker, behind any
+  uploads. A refit measures the stored file and, if too large, stores the
+  resized one and calls `Service.RefitAsset`, which swaps the asset's file
+  and bumps the version in one transaction; the old file is then deleted
+  and every display pushed (`PushScope(all)`: any of them may show it).
+  The media module therefore depends on `ws` by name, as playlists does.
+  A resized file identical to another asset's (`ErrContentExists`) leaves
+  the asset as it was, measured. A refit never fails a ready asset: errors
+  are logged and the image stays as it is, to be tried on the next start
+  if it was not measured.
+- Players fetch the resized file as a new asset; the old one stays in
+  their caches until `Cache.GC` needs the room (least recently used
+  first, once the cache is over its limit).
+
+Verified: `TestJPEGOrientation` (both byte orders, bad input),
+`TestImageResize` (JPEG and PNG resized, repeat upload of the original
+deduplicated), `TestImageThatFits`, `TestImageOrientation` (all eight),
+`TestRefit` (resized, fits, conflict, missing file),
+`TestImageWithoutFFmpeg`, `service.TestRefitAsset` (version bump and the
+new file in the manifest only when the file changes; conflict and
+non-images refused), and end to end `TestUploadResizesImages` and
+`TestRefitStoredImages` (a pre-existing 3000x2000 image resized to
+1620x1080, pushed to a connected fake player, served, the original
+deleted).

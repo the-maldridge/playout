@@ -29,10 +29,21 @@ import (
 	"github.com/the-maldridge/playout/internal/controller/modules/state"
 	"github.com/the-maldridge/playout/internal/controller/perms"
 	"github.com/the-maldridge/playout/internal/controller/service"
+	"github.com/the-maldridge/playout/internal/proto"
 )
 
 // Name is the module name.
 const Name = "media"
+
+// liveModule owns the display connections (modules/ws). It is named, not
+// imported, following the rule in AGENTS.md.
+const liveModule = "ws"
+
+// live is what this module needs from the connected displays: a resized
+// image changes what every display showing it plays.
+type live interface {
+	PushScope(ctx context.Context, key string) ([]string, error)
+}
 
 // UploadPath is the upload form's target. The controller raises the
 // request-body limit for this path only.
@@ -60,14 +71,22 @@ type Options struct {
 func Module(opts Options) webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
-		Dependencies: []string{state.Name},
+		Dependencies: []string{state.Name, liveModule},
 		Permissions:  []auth.Perm{perms.Media},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
 				return nil, err
 			}
-			return New(s.App(), svc, opts)
+			v, err := s.MustDependency(liveModule)
+			if err != nil {
+				return nil, err
+			}
+			l, ok := v.(live)
+			if !ok {
+				return nil, fmt.Errorf("%s: module %q is %T, which cannot push", Name, liveModule, v)
+			}
+			return New(s.App(), svc, opts, l)
 		},
 	}
 }
@@ -80,6 +99,7 @@ type Library struct {
 	up    *blob.Service
 	serve http.Handler
 	work  *ingest.Worker
+	proc  *ingest.Processor
 	log   *slog.Logger
 	max   int64 // upload request limit
 
@@ -95,8 +115,10 @@ var (
 )
 
 // New opens the store, starts the ingest worker, and re-queues uploads that
-// were still processing when the controller last stopped.
-func New(app *webapp.App, svc *service.Service, opts Options) (*Library, error) {
+// were still processing when the controller last stopped, then images not
+// measured yet (uploaded before images were resized). Displays are pushed
+// through lv when a stored image is replaced; lv may be nil.
+func New(app *webapp.App, svc *service.Service, opts Options, lv live) (*Library, error) {
 	if opts.Dir == "" || opts.WorkDir == "" {
 		return nil, errors.New("media: Dir and WorkDir are required")
 	}
@@ -133,7 +155,7 @@ func New(app *webapp.App, svc *service.Service, opts Options) (*Library, error) 
 
 	proc, err := ingest.NewProcessor(ingest.Config{
 		FFmpeg: opts.FFmpeg, FFprobe: opts.FFprobe, WorkDir: opts.WorkDir, Logger: l.log,
-	}, blobAdapter{store}, sink{svc})
+	}, blobAdapter{store}, sink{svc: svc, live: lv, log: l.log})
 	if err != nil {
 		store.Close()
 		return nil, err
@@ -150,6 +172,11 @@ func New(app *webapp.App, svc *service.Service, opts Options) (*Library, error) 
 	}
 	if len(pending) > 0 {
 		l.log.Info("re-queued uploads left processing", "count", len(pending))
+	}
+	l.proc = proc
+	if _, err := l.QueueUnmeasured(context.Background()); err != nil {
+		store.Close()
+		return nil, err
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -186,6 +213,32 @@ func stopWithin(ctx context.Context, stop func()) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// QueueUnmeasured queues every ready image with no recorded size (stored
+// before images were resized) to be measured, and resized if it is too
+// large; New calls it. Without ffmpeg it does nothing: images then stay as
+// uploaded. It returns how many it queued.
+func (l *Library) QueueUnmeasured(ctx context.Context) (int, error) {
+	if !l.proc.CanFit() {
+		return 0, nil
+	}
+	ready, err := l.svc.ListAssetsByStatus(ctx, models.AssetReady)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := len(ready) - 1; i >= 0; i-- { // oldest first
+		a := ready[i]
+		if a.Kind == proto.KindImage && a.Width == 0 && a.Ready() {
+			l.work.Enqueue(ingest.Job{AssetID: a.ID, Refit: &ingest.Stored{SHA256: *a.SHA256, Ext: a.Ext}})
+			n++
+		}
+	}
+	if n > 0 {
+		l.log.Info("measuring images stored before resizing; large ones are resized", "count", n)
+	}
+	return n, nil
 }
 
 // Wait blocks until every queued upload has been processed. For tests.
@@ -416,7 +469,11 @@ func (b blobAdapter) Put(ctx context.Context, key string, r io.Reader, ct string
 func (b blobAdapter) Delete(ctx context.Context, key string) error { return b.s.Delete(ctx, key) }
 
 // sink records ingest outcomes through the service.
-type sink struct{ svc *service.Service }
+type sink struct {
+	svc  *service.Service
+	live live // may be nil
+	log  *slog.Logger
+}
 
 func (s sink) Duplicate(ctx context.Context, id uint, src string) (bool, error) {
 	_, dup, err := s.svc.AdoptDuplicateSource(ctx, id, src)
@@ -426,8 +483,28 @@ func (s sink) Duplicate(ctx context.Context, id uint, src string) (bool, error) 
 func (s sink) Finish(ctx context.Context, id uint, r ingest.Result) error {
 	_, _, err := s.svc.FinishAsset(ctx, id, service.FinishedAsset{
 		SHA256: r.SHA256, SourceSHA256: r.SourceSHA256, Kind: r.Kind, Ext: r.Ext, Bytes: r.Bytes, DurMS: r.DurMS,
+		Width: r.Width, Height: r.Height,
 	})
 	return err
+}
+
+// Refit records a stored image's size or new file, and pushes every
+// display if the file changed: any of them may be showing it, in a
+// playlist, a blank, or as the fallback.
+func (s sink) Refit(ctx context.Context, id uint, r ingest.Result) error {
+	changed, err := s.svc.RefitAsset(ctx, id, service.FinishedAsset{
+		SHA256: r.SHA256, Kind: r.Kind, Ext: r.Ext, Bytes: r.Bytes, Width: r.Width, Height: r.Height,
+	})
+	if errors.Is(err, service.ErrContentExists) {
+		return ingest.ErrContentExists
+	}
+	if err != nil || !changed || s.live == nil {
+		return err
+	}
+	if _, err := s.live.PushScope(ctx, service.ScopeAll); err != nil {
+		s.log.Warn("could not push displays after resizing an image", "asset", id, "error", err)
+	}
+	return nil
 }
 
 func (s sink) Fail(ctx context.Context, id uint, msg string) error {

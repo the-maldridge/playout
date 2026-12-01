@@ -44,8 +44,10 @@ any machine. It is still dynamically linked: it loads WebKitGTK at run time.
 
 ### Packages
 
-- `ffmpeg` (with `ffprobe`), to probe and transcode uploaded video. It is
-  looked up on `PATH` when a video is uploaded; images need nothing.
+- `ffmpeg` (with `ffprobe`), to transcode uploaded video and to resize
+  uploaded images to fit 1920x1080. It is looked up on `PATH` when an
+  upload is processed. Without it, video uploads fail and images are
+  stored full size, which slow display hosts draw slowly.
   Debian/Ubuntu: `apt install ffmpeg`. Void: `xbps-install ffmpeg6`.
 
 ### Configuration

@@ -1,6 +1,7 @@
 // Package media turns uploads into playable assets: images are checked and
-// stored as they are, videos are transcoded with ffmpeg to H.264/AAC MP4 and
-// measured with ffprobe.
+// resized with ffmpeg to fit MaxImageWidth x MaxImageHeight (stored as they
+// are if they fit, or without ffmpeg), videos are transcoded with ffmpeg to
+// H.264/AAC MP4 and measured with ffprobe.
 //
 // It imports no framework packages. Storage and bookkeeping arrive through
 // the Blobs and Sink interfaces, which the media module adapts from
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,7 +42,8 @@ const UploadKeyPrefix = "uploads"
 // AssetKey returns the blob key of a finished asset.
 func AssetKey(sha, ext string) string { return AssetKeyPrefix + sha + "." + ext }
 
-// Image types stored as uploaded, by sniffed content type.
+// Image types accepted, by sniffed content type. A resized image keeps its
+// type.
 var imageExt = map[string]string{
 	"image/jpeg": "jpg",
 	"image/png":  "png",
@@ -87,6 +90,9 @@ type Result struct {
 	Ext          string
 	Bytes        int64
 	DurMS        int64
+	// Width and Height are an image's size as shown (after its EXIF
+	// orientation); 0 when it could not be measured, and for videos.
+	Width, Height int
 }
 
 // Sink records the outcome of processing.
@@ -96,12 +102,18 @@ type Sink interface {
 	Duplicate(ctx context.Context, assetID uint, sourceSHA string) (bool, error)
 	Finish(ctx context.Context, assetID uint, r Result) error
 	Fail(ctx context.Context, assetID uint, msg string) error
+	// Refit records a ready image's size and, if r.SHA256 is not its
+	// stored file's, makes r its stored file. It returns
+	// ErrContentExists if another asset has r's content.
+	Refit(ctx context.Context, assetID uint, r Result) error
 }
 
-// Job is one upload to process.
+// Job is one upload to process, or, with Refit set, a ready image in the
+// store to measure and resize.
 type Job struct {
 	AssetID   uint
 	UploadKey string
+	Refit     *Stored
 }
 
 // Config configures processing.
@@ -113,14 +125,18 @@ type Config struct {
 	WorkDir          string
 	TranscodeTimeout time.Duration
 	Logger           *slog.Logger
+	// MaxImageWidth and MaxImageHeight bound a stored image; 0 means
+	// the package's MaxImageWidth and MaxImageHeight.
+	MaxImageWidth, MaxImageHeight int
 }
 
 // Processor processes one job at a time.
 type Processor struct {
-	cfg   Config
-	blobs Blobs
-	sink  Sink
-	log   *slog.Logger
+	cfg     Config
+	blobs   Blobs
+	sink    Sink
+	log     *slog.Logger
+	noTools sync.Once // the warning that images are not resized
 }
 
 // NewProcessor returns a processor. It creates WorkDir.
@@ -153,6 +169,16 @@ func failf(format string, args ...any) error { return failure{fmt.Sprintf(format
 // outcome could not be recorded or ctx ended: the asset then stays
 // processing and is retried when the controller next starts.
 func (p *Processor) Process(ctx context.Context, job Job) error {
+	if job.Refit != nil {
+		// A ready asset stays ready, as it is, whatever happens here.
+		if err := p.refit(ctx, job); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			p.log.Warn("could not resize a stored image; it stays as it is", "asset", job.AssetID, "error", err)
+		}
+		return nil
+	}
 	err := p.process(ctx, job)
 	if err == nil {
 		return nil
@@ -202,7 +228,7 @@ func (p *Processor) process(ctx context.Context, job Job) error {
 
 	var res Result
 	if ext, ok := imageExt[mediaType(up.ContentType)]; ok {
-		res, err = p.image(ctx, up, ext)
+		res, err = p.image(ctx, job, up, ext)
 	} else {
 		res, err = p.video(ctx, job, up)
 	}
@@ -222,9 +248,24 @@ func mediaType(ct string) string {
 	return strings.ToLower(strings.TrimSpace(t))
 }
 
-func (p *Processor) image(ctx context.Context, up BlobInfo, ext string) (Result, error) {
+func (p *Processor) image(ctx context.Context, job Job, up BlobInfo, ext string) (Result, error) {
 	if up.Size > MaxImageBytes {
 		return Result{}, failf("the image is %s; images may be at most %s", humanBytes(up.Size), humanBytes(MaxImageBytes))
+	}
+	f, err := p.fitImage(ctx, job.AssetID, up.Key, ext)
+	defer f.cleanup()
+	if err != nil {
+		return Result{}, err
+	}
+	if f.path != "" {
+		sum, size, err := p.storeFile(ctx, f.path, ext)
+		if err != nil {
+			return Result{}, err
+		}
+		p.log.Info("image resized", "asset", job.AssetID,
+			"from", fmt.Sprintf("%dx%d", f.origW, f.origH), "to", fmt.Sprintf("%dx%d", f.w, f.h),
+			"bytes_before", up.Size, "bytes_after", size)
+		return Result{SHA256: sum, SourceSHA256: up.SHA256, Kind: "image", Ext: ext, Bytes: size, Width: f.w, Height: f.h}, nil
 	}
 	r, err := p.blobs.Open(ctx, up.Key)
 	if err != nil {
@@ -238,16 +279,13 @@ func (p *Processor) image(ctx context.Context, up BlobInfo, ext string) (Result,
 	if stored.SHA256 != up.SHA256 {
 		return Result{}, fmt.Errorf("media: copied image hash %s differs from upload %s", stored.SHA256, up.SHA256)
 	}
-	return Result{SHA256: stored.SHA256, SourceSHA256: up.SHA256, Kind: "image", Ext: ext, Bytes: stored.Size}, nil
+	return Result{SHA256: stored.SHA256, SourceSHA256: up.SHA256, Kind: "image", Ext: ext, Bytes: stored.Size, Width: f.w, Height: f.h}, nil
 }
 
 // tool finds ffmpeg or ffprobe. ct is the upload's type, for the message
 // an operator sees when the tool is missing.
 func (p *Processor) tool(name, configured, ct string) (string, error) {
-	bin := configured
-	if bin == "" {
-		bin = name
-	}
+	bin := orDefault(configured, name)
 	path, err := exec.LookPath(bin)
 	if err != nil {
 		return "", failf("this is not a JPEG, PNG, or WebP image (it looks like %s), and video uploads need %s, which was not found (%q). Install ffmpeg or set PLAYOUT_%s",
@@ -307,21 +345,9 @@ func (p *Processor) video(ctx context.Context, job Job, up BlobInfo) (Result, er
 		return Result{}, failf("the transcoded video has no duration (ffprobe said %q)", strings.TrimSpace(durOut))
 	}
 
-	sum, size, err := hashFile(out)
+	sum, size, err := p.storeFile(ctx, out, "mp4")
 	if err != nil {
 		return Result{}, err
-	}
-	f, err := os.Open(out)
-	if err != nil {
-		return Result{}, err
-	}
-	defer f.Close()
-	stored, err := p.blobs.Put(ctx, AssetKey(sum, "mp4"), f, ContentType("mp4"))
-	if err != nil {
-		return Result{}, err
-	}
-	if stored.SHA256 != sum || stored.Size != size {
-		return Result{}, fmt.Errorf("media: stored video %s/%d differs from transcoded %s/%d", stored.SHA256, stored.Size, sum, size)
 	}
 	return Result{
 		SHA256: sum, SourceSHA256: up.SHA256, Kind: "video", Ext: "mp4",

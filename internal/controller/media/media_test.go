@@ -88,10 +88,23 @@ type recSink struct {
 	finished map[uint]Result
 	failed   map[uint]string
 	known    map[string]bool
+	refits   map[uint][]Result
+	refitErr error // returned by the next Refit, once
 }
 
 func newSink() *recSink {
-	return &recSink{finished: map[uint]Result{}, failed: map[uint]string{}, known: map[string]bool{}}
+	return &recSink{finished: map[uint]Result{}, failed: map[uint]string{}, known: map[string]bool{}, refits: map[uint][]Result{}}
+}
+
+func (s *recSink) Refit(_ context.Context, id uint, r Result) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refitErr; err != nil {
+		s.refitErr = nil
+		return err
+	}
+	s.refits[id] = append(s.refits[id], r)
+	return nil
 }
 
 func (s *recSink) Duplicate(_ context.Context, _ uint, src string) (bool, error) {
@@ -314,7 +327,7 @@ func TestWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { w.Run(ctx); close(done) }()
-	w.Enqueue(Job{1, "uploads/1"}, Job{2, "uploads/2"})
+	w.Enqueue(Job{AssetID: 1, UploadKey: "uploads/1"}, Job{AssetID: 2, UploadKey: "uploads/2"})
 	w.Wait()
 	if len(sink.finished) != 2 {
 		t.Errorf("finished %v, failed %v", sink.finished, sink.failed)

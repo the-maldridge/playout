@@ -63,12 +63,18 @@ type Asset struct {
 	Ext    string  `gorm:"size:8"`   // stored file extension, set when ready
 	Bytes  int64   `gorm:"not null"` // stored file size
 	DurMS  int64   `gorm:"not null"` // videos: from ffprobe; images: 0
-	Name   string  `gorm:"size:255;not null"`
-	Status string  `gorm:"size:16;not null;index"`
-	Error  string  `gorm:"size:1024"`
-	// SourceSHA256 is the hash of the file as uploaded. For images it
-	// equals SHA256; for videos SHA256 is the transcoded file's. A repeat
-	// upload is recognised by it before any transcoding.
+	// Width and Height are an image's stored size as shown; 0 for
+	// videos, and for an image not measured yet (one uploaded before
+	// images were resized, until the next start measures it).
+	Width  int    `gorm:"not null;default:0"`
+	Height int    `gorm:"not null;default:0"`
+	Name   string `gorm:"size:255;not null"`
+	Status string `gorm:"size:16;not null;index"`
+	Error  string `gorm:"size:1024"`
+	// SourceSHA256 is the hash of the file as uploaded. SHA256 is the
+	// stored file's: the same for an image stored as uploaded, different
+	// for a resized image or a transcoded video. A repeat upload is
+	// recognised by it before any processing.
 	SourceSHA256 *string `gorm:"column:source_sha256;size:64;index"`
 	// UploadKey is the blob key of the original upload while it is being
 	// processed.

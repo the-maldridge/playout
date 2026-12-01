@@ -31,15 +31,17 @@ type liveApp struct {
 	base string
 	live *ws.Live
 	svc  *service.Service
+	cfg  Config
 }
 
 func newLiveApp(t *testing.T) *liveApp {
 	t.Helper()
-	a := newTestAppWith(t, Config{DataDir: t.TempDir()},
+	cfg := Config{DataDir: t.TempDir()}
+	a := newTestAppWith(t, cfg,
 		webapp.WithTimeouts(webapp.Timeouts{ReadHeaderTimeout: serverTimeout, ReadTimeout: serverTimeout, WriteTimeout: serverTimeout}))
 	base := a.Serve()
 	lv, _ := a.Module(ws.Name)
-	la := &liveApp{App: a, base: base, live: lv.(*ws.Live), svc: stateService(t, a)}
+	la := &liveApp{App: a, base: base, live: lv.(*ws.Live), svc: stateService(t, a), cfg: cfg}
 	// Runs before Serve's shutdown: hijacked sockets are not the server's
 	// to close. (Closing the app stops the hub again, harmlessly.)
 	t.Cleanup(la.live.Close)
