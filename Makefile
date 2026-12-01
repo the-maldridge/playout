@@ -9,7 +9,8 @@ PLAYER_FORBIDDEN := the-maldridge/webapp|gorm\.io|sqlite
 # The player is CGo-free, so it cross-compiles; the controller links SQLite
 # through CGo and is built for the host (cross-compiling it needs a C
 # toolchain for the target).
-PLAYER_PLATFORMS := linux/amd64 linux/arm64
+# linux/arm is armv7 hard-float (GOARM=7), named player-linux-armv7.
+PLAYER_PLATFORMS := linux/amd64 linux/arm64 linux/arm
 
 .PHONY: all fmt vet build build-controller build-player-all test player-nocgo run-controller clean
 
@@ -32,9 +33,10 @@ build-controller:
 # bin/player-<os>-<arch> for each of PLAYER_PLATFORMS.
 build-player-all:
 	@set -e; for p in $(PLAYER_PLATFORMS); do \
-		os=$${p%/*}; arch=$${p#*/}; \
-		echo "player $$os/$$arch"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/player-$$os-$$arch ./cmd/player; \
+		os=$${p%/*}; arch=$${p#*/}; name=$$arch; \
+		if [ "$$arch" = arm ]; then name=armv7; fi; \
+		echo "player $$os/$$name"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch GOARM=7 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/player-$$os-$$name ./cmd/player; \
 	done
 
 test:

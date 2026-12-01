@@ -1955,3 +1955,104 @@ explained:
     pointer-enter on map. The shell's `cursor: none` only takes effect
     after a pointer event over the page.
   - Left as is: a sign has no pointer attached.
+
+### Fades and large images (Chromebit)
+
+On the Chromebit (RK3288, Mali-T764 on panfrost, 1920x1080), a switch
+to a playlist of one 1080p image faded, but switching to playlists of
+12–16 MP camera photos (4608x3456 and similar, 3–5 MB) cut, and so did
+slide changes between those photos.
+- **Not the shell's logic.** Driven directly in WebKitGTK 2.50 and
+  Chromium, every switch (apply, prepare/commit, mid-cycle, video) runs
+  its CSS transition. The controller sends the same prepare/commit for
+  every playlist (checked with a throwaway end-to-end test).
+- **Image size.** Images are stored as uploaded, and the first frame of
+  a fade is where WebKit first draws one. Screen captures in WebKit on
+  a desktop: a 16 MP photo loses the first 160–200 ms of a 600 ms fade
+  (the ramp starts a third of the way in); the same photos at
+  1440x1080 ramp cleanly from the first frame. On the Chromebit the
+  loss is the whole fade.
+- **Drawing the waiting layer underneath** (opaque and covered, rather
+  than at opacity 0) did not remove the stall on the desktop; reverted.
+- **FHD copies on the Chromebit** (the same photos resized by ffmpeg to
+  1440x1080, in a playlist of their own)
+  fade inconsistently: some cleanly, some jump partway through.
+- **The GPU is in use.** `WebKitWebProcess` holds `renderD128`
+  (panfrost); `card0` is rockchip-drm. `Xwayland` is also running under
+  cage, which something (likely `dbus-launch`) started.
+
+Diagnostics added (branch `fade-diagnostics`):
+- **`fade` shell event.** `shell.js` `watchFade` counts the
+  `requestAnimationFrame` callbacks during each fade (scene and slide)
+  and reports frames against the 60 Hz count, the delay to the first,
+  the longest gap and where it fell, media loads in flight, the media
+  (asset prefix and natural size), and the viewport and
+  `devicePixelRatio`. The player logs it at Info (`msg=fade report=...`).
+  rAF counts main-thread frames; an animation WebKit ran on its
+  compositor thread would not show there.
+- **`make build-player-all` builds `bin/player-linux-armv7`** (GOARM=7).
+
+Chromebit reports (59 fades, `screen=1920x1080@1`, so not HiDPI): every
+fade loses its time in one stall right after its first frame, then runs
+at frame rate, so the GPU blends fine and the cost is WebKit drawing the
+new image the first time it is visible.
+- 16 MP originals: 2–3 of 36 frames, a 560–1020 ms stall. The next
+  item's decode was often still in flight 4.5 s later (`loading=1`).
+- 1440x1080 copies: 18–25 frames, 180–300 ms, when the fit is cover
+  (scaled up); 27–32 frames, 100–180 ms, when contain (drawn at size).
+- A single 1920x1080 image: 21–31 frames, 93–219 ms.
+- The player is on Wayland (`WAYLAND_DISPLAY` set, no `GDK_BACKEND`, so
+  GTK 3 takes Wayland first). Xwayland is for something else.
+
+**Fix: prime before fading** (`shell.js` `fadeIn`). A layer about to fade
+in is first put on top at opacity 0.012 for two frames, so the first
+draw happens then, unseen; the fade starts after it. 0.012 rather than
+lower because WebKit's compositor treats an opacity under 0.01 as
+invisible and skips the layer (TextureMapperLayer, from memory of the
+source, not checked). A 1.5 s timer starts the fade anyway if frames
+stop (a hidden window). The fade, and the `slide` and `shown` events,
+start later by the priming time: on a Chromebit up to ~300 ms for a
+1080p image, so displays of different speeds fade that far apart.
+- Desktop WebKit, full-size photos: priming took 63–84 ms on a photo's
+  first draw; every fade then had 38 frames and no gap over 17 ms
+  (before: 53–79 ms gaps at the start).
+- `fade` reports now carry `primed=`.
+- **Chromebit, with priming:** every fade got 33–37 of 36 frames, its
+  longest gap 20–57 ms. Priming took 90–320 ms for the 1440x1080
+  copies and 600–950 ms for the 16 MP originals, which now fade too,
+  that much late.
+
+**A replaced scene holds** (`hold()`). Switching from the full-size
+playlist to the resized one as the first reached a slide boundary: the
+old scene's slide change
+(a 16 MP photo, primed 583 ms) stalled alongside the new scene's first
+draw and got 1 frame, visible just before the new scene faded in over
+it. On reveal the old scene now stops its schedule, and a slide change
+it is still priming is dropped (`fadeIn`'s `alive`); its video keeps
+playing under the fade. Checked in WebKit with a commit at a slide
+boundary: no old slide change, the switch fades with 38 frames.
+
+**The hold starts when the replacement starts loading**, not at reveal.
+On the Chromebit an old slide change began priming (713 ms) just before
+a prepare arrived; its fade started before the commit and stalled
+611 ms on the new scene's loading (1 frame).
+- `newScene` holds the scene on screen. `discard` (a failed load, a
+  superseded prepare) calls `settle`, which resumes it once no scene
+  younger than `holdMaxMS` (15 s) is waiting; `newScene` also schedules
+  a `settle` at 15 s, so a prepare that is never committed (a lost
+  commit, a prepare that raced a plain state) freezes slides for 15 s at
+  most, not for good.
+- A slide change dropped while priming leaves the playlist as it was:
+  `active` only moves to the new slot once its fade starts, and `shown`
+  goes back to the item on screen, so `resume` shows the item due.
+- `discard` skipped entries with no scene (a prepare of the state
+  already on screen) only by luck: with such an entry in `prepared`, an
+  `apply` called `.stop()` on `undefined`. Guarded.
+- Checked in WebKit: a prepare 0.6 s before an old slide boundary and
+  committed after it (no old slide change; the switch 39 frames), and a
+  prepare never committed (slides held, resumed on schedule after 15 s).
+
+Owner's decisions so far: images will be resized at ingest to fit
+1920x1080, with ffmpeg. With priming, that is for decode time and
+memory (a 16 MP photo takes seconds to decode on the Chromebit), not
+for the fade itself.

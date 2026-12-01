@@ -33,7 +33,7 @@ and authware beside it and run `go work init . ../webapp ../webapp-bulma
 
 ```sh
 make build-controller   # bin/controller, for this machine
-make build-player-all   # bin/player-linux-amd64, bin/player-linux-arm64
+make build-player-all   # bin/player-linux-{amd64,arm64,armv7}
 make all                # format check, vet, build, tests, CGo check
 ```
 
@@ -158,12 +158,11 @@ A change applies when the account next signs in.
   on musl (Alpine, Void's musl images).
 - **Architecture.**
   - amd64 and arm64 are built by `make build-player-all` and tested.
-  - 32-bit ARM (armv7, hard-float) builds with `CGO_ENABLED=0 GOOS=linux
-    GOARCH=arm GOARM=7 go build -o bin/player-linux-armv7 ./cmd/player`.
-    It is untested on hardware: its unit tests pass under qemu, and the
-    loader it asks for (`/lib/ld-linux.so.3`) exists on Void's armv7l
-    glibc as a link to `ld-linux-armhf.so.3`. Other distributions may
-    lack that link.
+  - 32-bit ARM (armv7, hard-float) is built by `make build-player-all` as
+    `bin/player-linux-armv7`, and runs on an Asus Chromebit (RK3288) under
+    Void's armv7l glibc. The loader it asks for (`/lib/ld-linux.so.3`)
+    exists there as a link to `ld-linux-armhf.so.3`; other distributions
+    may lack that link.
 
 ### Packages
 
@@ -315,7 +314,10 @@ Notes:
 - **Restarts.** runit restarts the player whenever it exits. The service
   doesn't wait for the network; the player shows its cached state and
   retries the controller until it connects.
-- **Logs.** `svlogtail daemon | grep playout`.
+- **Logs.** `svlogtail daemon | grep playout` follows the log; it never
+  exits, so don't pipe it into `tail` or a file. To search what is
+  already logged, read socklog's file:
+  `grep -h playout /var/log/socklog/daemon/current | tail -50`.
 - **Changes.** After editing `player.env`, run `sv restart playout`.
 
 The display appears as online on the controller's Displays page within a

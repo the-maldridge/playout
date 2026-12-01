@@ -233,6 +233,10 @@ func (p *Player) Event(e Event) {
 		p.log.Debug("slide", "idx", e.Idx, "at_ms", e.AtMS, "version", e.Version)
 	case "shown":
 		p.log.Info("shown", "mode", e.Mode, "version", e.Version, "at_ms", e.AtMS)
+	case "fade":
+		// The frames a fade got (shell.js watchFade), to find where a slow
+		// display loses them.
+		p.log.Info("fade", "report", e.Message)
 	default:
 		p.log.Debug("shell event", "type", e.Type, "id", e.ID)
 	}

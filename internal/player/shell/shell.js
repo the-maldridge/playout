@@ -109,6 +109,117 @@
     });
   }
 
+  // --- fade reports ---
+
+  var loading = 0; // media loads in flight
+
+  // describeMedia names the media in el: each image or video as its
+  // asset ID's first 8 characters and its natural size, a page, or black.
+  function describeMedia(el) {
+    var out = [];
+    var media = el.querySelectorAll('img, video, iframe');
+    for (var i = 0; i < media.length; i++) {
+      var m = media[i];
+      if (m.tagName === 'IFRAME') {
+        out.push('page');
+        continue;
+      }
+      var name = (m.currentSrc || m.src || '').split('/').pop().slice(0, 8);
+      var w = m.tagName === 'VIDEO' ? m.videoWidth : m.naturalWidth;
+      var h = m.tagName === 'VIDEO' ? m.videoHeight : m.naturalHeight;
+      out.push(name + ':' + w + 'x' + h);
+    }
+    return out.length ? out.join(',') : 'black';
+  }
+
+  // watchFade counts the frames the page is given while el fades in over
+  // fade ms, and reports them in a "fade" event the player logs: how many
+  // there were, how long until the first, the longest gap and where in the
+  // fade it fell, and whether media were loading meanwhile. A fade that
+  // jumps on a slow display shows up as few frames and a long gap.
+  function watchFade(what, fade, el, primedMS) {
+    var start = performance.now();
+    var times = [];
+    var busy = loading;
+    function frame() {
+      var t = performance.now();
+      times.push(t);
+      busy = Math.max(busy, loading);
+      if (t - start < fade) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      var gap = 0;
+      var at = 0;
+      var prev = start;
+      for (var i = 0; i < times.length; i++) {
+        if (times[i] - prev > gap) {
+          gap = times[i] - prev;
+          at = prev - start;
+        }
+        prev = times[i];
+      }
+      event('fade', {
+        message: what + ' primed=' + Math.round(primedMS) + 'ms fade=' + fade + 'ms frames=' + times.length +
+          ' expected=' + Math.round(fade / (1000 / 60)) +
+          ' first=' + Math.round(times[0] - start) + 'ms' +
+          ' max_gap=' + Math.round(gap) + 'ms at=' + Math.round(at) + 'ms' +
+          ' loading=' + busy + ' media=' + describeMedia(el) +
+          ' screen=' + window.innerWidth + 'x' + window.innerHeight + '@' + window.devicePixelRatio
+      });
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // --- fading in ---
+
+  // primed is the opacity a layer is drawn at before its fade: too faint
+  // to see, but not below the 0.01 WebKit's compositor skips as invisible.
+  var primed = '0.012';
+  // primeMaxMS bounds the wait for frames, which stop while the window is
+  // hidden.
+  var primeMaxMS = 1500;
+
+  // fadeIn brings el to the top at z and fades it in over fade ms, or at
+  // once if fade is 0, then calls then(primedMS). If alive is given and
+  // returns false once priming is over, the fade is dropped: el is hidden
+  // again and then(null) is called. WebKit draws a layer's
+  // content only once it is visible, and on a slow display (a Chromebit)
+  // drawing an image the first time stalls the page for 100–300 ms, or a
+  // second for a camera photo: started at once, the fade jumps or is lost
+  // (NOTES, "Fades and large images"). So el is first shown at primed
+  // opacity for two frames, and the drawing happens then, unseen.
+  function fadeIn(el, z, fade, then, alive) {
+    el.style.transition = 'none';
+    el.style.zIndex = String(z);
+    if (!fade) {
+      el.style.opacity = '1';
+      then(0);
+      return;
+    }
+    el.style.opacity = primed;
+    var start = performance.now();
+    var done = false;
+    function go() {
+      if (done) {
+        return;
+      }
+      done = true;
+      if (alive && !alive()) {
+        el.style.opacity = '0';
+        then(null);
+        return;
+      }
+      el.style.transition = 'opacity ' + fade + 'ms linear';
+      el.style.opacity = '1';
+      then(performance.now() - start);
+    }
+    // The first callback runs before the frame that draws el; the second
+    // after it.
+    requestAnimationFrame(function () { requestAnimationFrame(go); });
+    setTimeout(go, primeMaxMS);
+  }
+
   var loadTimeoutMS = 15000;
   // A page that has not loaded by then fails, and the player falls back
   // from it; with the player's page check (PageTimeout, also 8 s) and the
@@ -143,7 +254,9 @@
     }
     el.className = 'media';
     el.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
+    loading++;
     return withTimeout(p, loadTimeoutMS, false).then(function (ok) {
+      loading--;
       if (!ok) {
         error('cannot load ' + asset.kind + ' ' + asset.id + '.' + asset.ext);
       }
@@ -196,6 +309,7 @@
     this.timer = 0;
     this.z = 0;
     this.stopped = false;
+    this.held = false; // replaced: no more slide changes
   }
 
   PlaylistScene.prototype.newSlot = function () {
@@ -269,7 +383,7 @@
   };
 
   PlaylistScene.prototype.tick = function () {
-    if (this.stopped) {
+    if (this.stopped || this.held) {
       return;
     }
     var self = this;
@@ -305,34 +419,70 @@
       }
       var first = self.active < 0;
       var old = first ? null : self.slots[self.active];
-      self.active = i;
+      var was = self.active;
       // Start a video where the schedule is now, which is later than when
       // show was called if it had to load.
       var pos = position(self.pl, now());
       startVideo(s.media, pos.idx === idx ? pos.offset : offset);
-      s.el.style.zIndex = String(++self.z);
-      s.el.style.transition = first ? 'none' : 'opacity ' + self.fade + 'ms linear';
-      s.el.style.opacity = '1';
-      event('slide', { idx: idx, version: self.state.version });
-      setTimeout(function () {
-        if (self.stopped || self.active !== i) {
+      fadeIn(s.el, ++self.z, first ? 0 : self.fade, function (primedMS) {
+        if (primedMS === null) {
+          // Dropped (held): what was up stays up, and a resume shows
+          // this item again.
+          stopVideo(s.media);
+          if (self.shown === idx) {
+            self.shown = was >= 0 ? self.slots[was].idx : -1;
+          }
           return;
         }
-        if (old) {
-          // Covered now: hide it and preload the item after this one.
-          old.el.style.transition = 'none';
-          old.el.style.opacity = '0';
-          stopVideo(old.media);
+        if (self.stopped || self.active !== was) {
+          return; // another item was shown meanwhile
         }
-        var nxt = self.next(idx);
-        if (nxt !== idx) {
-          var idle = self.slots[i === 0 ? 1 : 0];
-          if (idle.idx !== nxt) {
-            self.fill(idle, nxt);
+        self.active = i;
+        event('slide', { idx: idx, version: self.state.version });
+        if (!first) {
+          watchFade('slide ' + idx, self.fade, s.el, primedMS);
+        }
+        setTimeout(function () {
+          if (self.stopped || self.active !== i) {
+            return;
           }
-        }
-      }, first ? 0 : self.fade + 50);
+          if (old) {
+            // Covered now: hide it and preload the item after this one.
+            old.el.style.transition = 'none';
+            old.el.style.opacity = '0';
+            stopVideo(old.media);
+          }
+          var nxt = self.next(idx);
+          if (nxt !== idx) {
+            var idle = self.slots[i === 0 ? 1 : 0];
+            if (idle.idx !== nxt) {
+              self.fill(idle, nxt);
+            }
+          }
+        }, first ? 0 : self.fade + 50);
+      }, function () {
+        return !self.stopped && !self.held;
+      });
     });
+  };
+
+  // hold stops the schedule while a scene to replace this one loads and
+  // fades in, leaving what is on screen (and its video) running. A slide
+  // change then would stall alongside the new scene's loading and first
+  // draw, and jump; a slide change still priming is dropped.
+  PlaylistScene.prototype.hold = function () {
+    this.held = true;
+    clearTimeout(this.timer);
+  };
+
+  // resume restarts the schedule after a hold, if nothing replaced the
+  // scene after all: the next tick shows the item due.
+  PlaylistScene.prototype.resume = function () {
+    if (!this.held || this.stopped) {
+      return;
+    }
+    this.held = false;
+    this.tick();
   };
 
   PlaylistScene.prototype.stop = function () {
@@ -373,6 +523,8 @@
 
   PageScene.prototype.start = function () {};
   PageScene.prototype.stop = function () {};
+  PageScene.prototype.hold = function () {};
+  PageScene.prototype.resume = function () {};
 
   // BlankScene is black, or an image shown whole on black.
   function BlankScene(state) {
@@ -395,6 +547,8 @@
 
   BlankScene.prototype.start = function () {};
   BlankScene.prototype.stop = function () {};
+  BlankScene.prototype.hold = function () {};
+  BlankScene.prototype.resume = function () {};
 
   function build(state) {
     switch (state.mode) {
@@ -427,22 +581,57 @@
 
   // newScene builds a scene for state and starts loading it, hidden on top
   // of the stage.
+  // holdMaxMS is how long a scene waiting to be shown holds the one on
+  // screen (see hold). Longer than a prepare waits for its commit (the
+  // hub's ready timeout and lead), so a prepare that is never committed
+  // does not freeze the screen.
+  var holdMaxMS = 15000;
+
+  // newScene builds a scene for state and starts loading it, hidden on top
+  // of the stage, and holds the scene on screen until it is shown or
+  // dropped.
   function newScene(state, key) {
     var s = build(state);
     s.el.style.opacity = '0';
     s.el.style.zIndex = '0';
     stage.appendChild(s.el);
-    return { scene: s, key: key, state: state, loaded: s.load() };
+    if (onScreen) {
+      onScreen.scene.hold();
+    }
+    setTimeout(settle, holdMaxMS + 10);
+    return { scene: s, key: key, state: state, loaded: s.load(), born: performance.now() };
   }
 
   function discard(entry) {
-    if (!entry || (onScreen && entry.scene === onScreen.scene)) {
+    if (!entry || !entry.scene || (onScreen && entry.scene === onScreen.scene)) {
       return;
     }
     entry.scene.stop();
     if (entry.scene.el.parentNode) {
       stage.removeChild(entry.scene.el);
     }
+    settle();
+  }
+
+  // settle resumes the scene on screen once no scene younger than
+  // holdMaxMS is waiting to replace it. It runs after the current call,
+  // which may be about to start another scene.
+  function settle() {
+    setTimeout(function () {
+      if (!onScreen) {
+        return;
+      }
+      var waiting = [pending];
+      Object.keys(prepared).forEach(function (id) { waiting.push(prepared[id]); });
+      var t = performance.now();
+      for (var i = 0; i < waiting.length; i++) {
+        var e = waiting[i];
+        if (e && e.scene && e !== onScreen && t - e.born < holdMaxMS) {
+          return;
+        }
+      }
+      onScreen.scene.resume();
+    }, 0);
   }
 
   // reveal fades a loaded scene in over everything, then removes the
@@ -453,21 +642,24 @@
     var first = onScreen === null;
     var old = onScreen;
     onScreen = entry;
+    if (old) {
+      old.scene.hold();
+    }
     s.start();
-    s.el.style.zIndex = String(++z);
-    s.el.style.transition = first ? 'none' : 'opacity ' + fade + 'ms linear';
-    // Force the start opacity to be drawn before the transition begins.
-    void s.el.offsetWidth;
-    s.el.style.opacity = '1';
-    event('shown', { mode: entry.state.mode, version: entry.state.version });
-    setTimeout(function () {
-      if (old && old !== onScreen) {
-        old.scene.stop();
-        if (old.scene.el.parentNode) {
-          stage.removeChild(old.scene.el);
-        }
+    fadeIn(s.el, ++z, first ? 0 : fade, function (primedMS) {
+      event('shown', { mode: entry.state.mode, version: entry.state.version });
+      if (!first) {
+        watchFade('scene ' + entry.state.mode, fade, s.el, primedMS);
       }
-    }, first ? 0 : fade + 100);
+      setTimeout(function () {
+        if (old && old !== onScreen) {
+          old.scene.stop();
+          if (old.scene.el.parentNode) {
+            stage.removeChild(old.scene.el);
+          }
+        }
+      }, first ? 0 : fade + 100);
+    });
   }
 
   // accept checks a state is an object. Which states to show, and in what
