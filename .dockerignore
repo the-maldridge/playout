@@ -1,0 +1,9 @@
+.git
+bin
+data
+go.work
+go.work.sum
+*.db
+*.db-shm
+*.db-wal
+contrib
