@@ -190,6 +190,11 @@ wifi_profile() {
 	esac
 	ext=psk
 	[ "${WIFI_OPEN:-0}" != 1 ] || ext=open
+	# A network this system already joined as hidden stays hidden.
+	if [ -z "${WIFI_HIDDEN:-}" ] && grep -qs '^Hidden=true' /var/lib/iwd/"$name".*; then
+		say "the live system knows $WIFI_SSID as a hidden network"
+		WIFI_HIDDEN=1
+	fi
 	(
 		umask 077
 		{
@@ -232,35 +237,60 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-online() { xbps-fetch -o "$WORK/probe" "$MIRROR/$TARGET_ARCH-repodata" >/dev/null 2>&1; }
+# The live system's own state is checked before anything is fetched: the
+# Chromebit has no clock battery, so until the clock is right every HTTPS
+# fetch fails, and that must not be mistaken for having no network.
+have_route() { ip route show default 2>/dev/null | grep -q .; }
+wifi_connected() { command -v iwctl >/dev/null && iwctl station list 2>/dev/null | grep -qw connected; }
+reachable() { xbps-fetch -o "$WORK/probe" "$MIRROR/$TARGET_ARCH-repodata" >"$WORK/probe.log" 2>&1; }
 
-if ! online; then
-	say "no network; bringing up Wi-Fi on the live system"
-	command -v iwctl >/dev/null || die "no network, and the boot media has no iwd"
-	install -d -m 0700 /var/lib/iwd
-	install -d /etc/iwd
-	wifi_profile /var/lib/iwd
-	[ -e /etc/iwd/main.conf ] || iwd_main_conf >/etc/iwd/main.conf
-	for s in dbus iwd; do
-		[ -e "/var/service/$s" ] || ln -s "/etc/sv/$s" /var/service/
+# wait_for COMMAND SECONDS: run COMMAND until it succeeds.
+wait_for() {
+	n=0
+	until "$1"; do
+		n=$((n + 1))
+		[ "$n" -le "$(($2 / 2))" ] || return 1
+		sleep 2
 	done
-	sleep 5
-	sv restart iwd || true
-	i=0
-	until online; do
-		i=$((i + 1))
-		[ "$i" -lt 30 ] || die "still no network; check the Wi-Fi settings"
-		sleep 3
-	done
+}
+
+if ! have_route; then
+	if wifi_connected; then
+		say "Wi-Fi is connected; waiting for an address"
+	else
+		say "no network; bringing up Wi-Fi on the live system"
+		command -v iwctl >/dev/null || die "no network, and the boot media has no iwd"
+		install -d -m 0700 /var/lib/iwd
+		install -d /etc/iwd
+		wifi_profile /var/lib/iwd
+		[ -e /etc/iwd/main.conf ] || iwd_main_conf >/etc/iwd/main.conf
+		for s in dbus iwd; do
+			[ -e "/var/service/$s" ] || ln -s "/etc/sv/$s" /var/service/
+		done
+		sleep 5
+		sv restart iwd || true
+	fi
+	wait_for have_route 90 || die "no default route; Wi-Fi is up but nothing gave it an address (is DHCP running?)"
 fi
 
-# The Chromebit has no clock battery, and TLS needs roughly the right time.
-if [ "$(date +%Y)" -lt 2026 ]; then
+# Roughly the right time is needed for TLS. A clock earlier than this script
+# was written is certainly wrong.
+clock_ok() { [ "$(date +%s)" -ge "$(stat -c %Y -- "$0" 2>/dev/null || echo 1767225600)" ]; }
+if ! clock_ok; then
+	say "the clock is wrong ($(date)); setting it"
 	if command -v chronyd >/dev/null; then
 		chronyd -q 'pool pool.ntp.org iburst' || true
 	fi
-	[ "$(date +%Y)" -ge 2026 ] || die "the clock is wrong; set it with: date -s 'YYYY-MM-DD HH:MM'"
+	if ! clock_ok && command -v curl >/dev/null; then
+		# Plain HTTP: the Date header of any web server will do.
+		d=$(curl -sI --max-time 15 http://repo-default.voidlinux.org/ | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
+		[ -z "$d" ] || date -u -s "$d" >/dev/null || true
+	fi
+	clock_ok || die "the clock is wrong ($(date)); set it with: date -s 'YYYY-MM-DD HH:MM'"
+	say "the clock is now $(date)"
 fi
+
+wait_for reachable 60 || die "the network is up, but $MIRROR cannot be fetched: $(tail -n 3 "$WORK/probe.log")"
 
 say "installing the tools the installer needs"
 set -- vboot-utils e2fsprogs util-linux curl

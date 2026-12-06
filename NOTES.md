@@ -2125,6 +2125,13 @@ partition layout, write probes and package list it keeps.
   `/var/log` and `/var/lib/iwd` tmpfs mounts.
 - **A third partition, `/data`,** holds the player cache (it must survive
   a power cut), chrony's drift file and the random seed.
+- **Network on the live system:** a default route (or an iwd station that
+  is `connected`) means the network is up and iwd is left alone. The
+  clock is fixed before the first HTTPS fetch, since the Chromebit has no
+  clock battery and a wrong date fails every TLS check; an earlier
+  version fetched first, read the failure as "no network" and rewrote the
+  live iwd profile. A clock earlier than the script's own mtime counts as
+  wrong.
 - **Beyond the owner's script:** `NameResolvingService=resolvconf` for
   IWD with `resolv.conf` in `/run`; chrony (no clock battery); SSH host
   keys made at install; root has no password unless a hash is given;
