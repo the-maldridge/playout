@@ -1,0 +1,34 @@
+# Settings for install-chromebit.sh. Copy to chromebit.conf beside it.
+# This is shell, sourced as root: quote values the shell way.
+# It holds secrets; chromebit.conf and chromebit.d/ are not committed.
+
+PLAYOUT_CONTROLLER='https://playout.example.org'
+
+# Per device. On a stick shared by several, put these two in
+# chromebit.d/<wlan MAC without colons>.conf instead; the installer prints
+# the MAC when it starts.
+PLAYOUT_DISPLAY_ID='lobby-1'
+PLAYOUT_DISPLAY_TOKEN='the token from the Displays page'
+
+WIFI_SSID='signage'
+WIFI_PASSPHRASE='correct horse battery staple'
+#WIFI_HIDDEN=1
+#WIFI_OPEN=1                      # no passphrase
+#WIFI_PROFILE=/path/corp.8021x    # a ready-made IWD profile instead
+
+# How to log in afterwards (root). With neither, you can't.
+SSH_AUTHORIZED_KEYS='ssh-ed25519 AAAA... you@example'
+#SSH_AUTHORIZED_KEYS_FILE=/path/authorized_keys
+#ROOT_PASSWORD_HASH='...'         # from: openssl passwd -6
+
+# Fully unattended:
+#ASSUME_YES=1                     # ERASE the eMMC without asking
+#POWEROFF=1                       # power off when done
+
+# Rarely needed:
+#HOSTNAME_=lobby-1                # default: the display ID
+#PLAYOUT_RELEASE=v0.1.0           # default: latest
+#PLAYER_BINARY=/path/player-linux-armv7
+#ROOT_MIB=5120
+#MIRROR=https://repo-default.voidlinux.org/current
+#REPOS='/path/to/binpkgs'

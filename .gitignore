@@ -5,3 +5,8 @@
 *.db-wal
 go.work
 go.work.sum
+
+# install-chromebit.sh settings hold secrets.
+/contrib/void/chromebit.conf
+/contrib/void/chromebit.d/
+/contrib/void/player-linux-armv7

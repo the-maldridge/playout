@@ -17,6 +17,10 @@
 #
 # Any other variable in player.env, such as WLR_RENDERER=pixman, reaches
 # cage and the player.
+#
+# PLAYOUT_IN_CHROOT=1 is for installing into a system that is not running,
+# from a chroot (install-chromebit.sh does): services are enabled for the
+# next boot and nothing is started.
 
 set -eu
 
@@ -27,6 +31,11 @@ BIN=/usr/local/bin/playout-player
 ENV_DIR=/etc/playout
 ENV_FILE=$ENV_DIR/player.env
 SV_DIR=/etc/sv/$SVC
+if [ "${PLAYOUT_IN_CHROOT:-0}" = 1 ]; then
+	ENABLED=/etc/runit/runsvdir/default
+else
+	ENABLED=/var/service
+fi
 
 die() { echo "setup-player: $*" >&2; exit 1; }
 say() { echo "setup-player: $*"; }
@@ -133,19 +142,24 @@ EOF
 chmod 0755 "$SV_DIR/run.new" "$SV_DIR/log/run.new"
 mv "$SV_DIR/run.new" "$SV_DIR/run"
 mv "$SV_DIR/log/run.new" "$SV_DIR/log/run"
+# As Void's packages do, keep runsv's state in /run: / may be read-only.
+for d in "$SV_DIR:$SVC" "$SV_DIR/log:$SVC-log"; do
+	link=${d%:*}/supervise
+	[ -e "$link" ] || [ -L "$link" ] || ln -s "/run/runit/supervise.${d#*:}" "$link"
+done
 
 say "enabling services"
 for s in seatd socklog-unix nanoklogd; do
-	[ -e "/var/service/$s" ] || [ -L "/var/service/$s" ] || ln -s "/etc/sv/$s" /var/service/
+	[ -e "$ENABLED/$s" ] || [ -L "$ENABLED/$s" ] || ln -s "/etc/sv/$s" "$ENABLED/"
 done
-if [ -L /var/service/agetty-tty1 ] || [ -e /var/service/agetty-tty1 ]; then
+if [ -L "$ENABLED/agetty-tty1" ] || [ -e "$ENABLED/agetty-tty1" ]; then
 	say "disabling the login prompt on tty1"
-	rm /var/service/agetty-tty1
+	rm "$ENABLED/agetty-tty1"
 fi
-if [ -L "/var/service/$SVC" ] || [ -e "/var/service/$SVC" ]; then
-	sv restart "$SVC"
+if [ -L "$ENABLED/$SVC" ] || [ -e "$ENABLED/$SVC" ]; then
+	[ "$ENABLED" != /var/service ] || sv restart "$SVC"
 else
-	ln -s "$SV_DIR" /var/service/
+	ln -s "$SV_DIR" "$ENABLED/"
 fi
 
 say "done. Logs: svlogtail daemon | grep $SVC"

@@ -327,6 +327,48 @@ few seconds. A display that is connected but has sent no status for 20 s
 is shown as offline, as it may be stuck. Each display also shows what it
 is showing, its pending downloads, and its last error.
 
+### Asus Chromebit (Void, read-only root)
+
+`contrib/void/install-chromebit.sh` installs a Chromebit (veyron-mickey)
+from Void boot media in one step: Void armv7l glibc, the player service
+(through `setup-player.sh`), and the Wi-Fi network for IWD. **It erases
+the eMMC, ChromeOS included.**
+
+1. Boot Void on the Chromebit from USB (developer mode, Ctrl+U).
+2. Copy all of `contrib/void` to it, and copy `chromebit.conf.example`
+   to `chromebit.conf` there. Fill in the controller, display ID and
+   token, Wi-Fi network, and an SSH public key.
+3. As root: `./install-chromebit.sh` (`-n` first shows the plan and
+   changes nothing).
+
+It asks for any missing required setting, and for the device name before
+erasing. With a complete file and `ASSUME_YES=1` (or `-y`) it asks
+nothing. For several devices from one stick, put each one's ID and token
+in `chromebit.d/<wlan MAC without colons>.conf`.
+
+The player binary comes from the latest GitHub release, checked against
+its `SHA256SUMS`, unless `player-linux-armv7` is beside the script or
+`PLAYER_BINARY` names one. Without a network, the live system joins the
+configured Wi-Fi.
+
+The installed system:
+
+| Path | Where | Survives reboot |
+| --- | --- | --- |
+| `/` | eMMC partition 2, read-only | yes |
+| `/var/lib/playout-player` (media cache), clock drift, random seed | eMMC partition 3 (`/data`) | yes |
+| `/var/log`, `/tmp`, `/var/tmp`, `/var/lib/iwd` | RAM | no |
+
+- **Logs are lost at reboot.** `svlogtail` works as above.
+- **Changes:** log in over SSH as root, run `root-rw`, make the change,
+  then `root-ro` or reboot. That covers `xbps-install -Su`, editing
+  `/etc/playout/player.env`, and re-running the player setup
+  (`playout-setup <binary>`, to update the player).
+- **Wi-Fi:** the profile is in `/etc/playout/iwd`, copied into
+  `/var/lib/iwd` at each boot. Change it there; what `iwctl` saves is
+  forgotten at reboot.
+- **Staying writable:** create `/etc/playout/stay-rw`.
+
 ## Operating
 
 - **Pages** holds the web pages displays can show, each a name and a URL.

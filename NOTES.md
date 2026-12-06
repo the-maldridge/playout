@@ -2107,3 +2107,35 @@ non-images refused), and end to end `TestUploadResizesImages` and
 `TestRefitStoredImages` (a pre-existing 3000x2000 image resized to
 1620x1080, pushed to a connected fake player, served, the original
 deleted).
+
+### Chromebit installer, read-only root
+
+Built: `contrib/void/install-chromebit.sh` and `chromebit.conf.example`,
+growing out of the owner's `chromebit-install.sh` (void checkout), whose
+partition layout, write probes and package list it keeps.
+- **One service definition.** It runs `setup-player.sh` in the target
+  chroot; `PLAYOUT_IN_CHROOT=1` enables services in `runsvdir/default`
+  and starts nothing.
+- **`setup-player.sh` links `supervise` into `/run/runit`** for the
+  service and its log, as Void packages do; runsv can't create them on a
+  read-only root.
+- **Read-only root.** Void's `03-filesystems.sh` remounts `/` read-write
+  whatever fstab says, so a last core service (`zz-playout-readonly.sh`)
+  remounts it read-only. Another (`04-playout-volatile.sh`) fills the
+  `/var/log` and `/var/lib/iwd` tmpfs mounts.
+- **A third partition, `/data`,** holds the player cache (it must survive
+  a power cut), chrony's drift file and the random seed.
+- **Beyond the owner's script:** `NameResolvingService=resolvconf` for
+  IWD with `resolv.conf` in `/run`; chrony (no clock battery); SSH host
+  keys made at install; root has no password unless a hash is given;
+  `--make-rslave` before unmounting the target.
+
+Verified: shellcheck; every package is in the armv7l repository index;
+the installer run with every system command stubbed (partition
+arithmetic, fstab, IWD profile naming and escaping); `setup-player.sh`
+twice in chroot mode with paths rewritten.
+
+Not verified: **nothing has run on a Chromebit.** To check on the first
+install: it boots; `findmnt /` says `ro`; Wi-Fi and DNS; the clock;
+the player plays and resumes after a power cut; what in the logs fails
+to write.

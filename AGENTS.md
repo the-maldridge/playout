@@ -100,6 +100,11 @@ One Go module, `github.com/the-maldridge/playout`.
 `contrib/void/setup-player.sh` sets up a Void (glibc) display host: the
 runit service `playout`, user `_playout`. Keep it `shellcheck -s sh`
 clean, and keep the README's Void section in step with it.
+`contrib/void/install-chromebit.sh` installs a Chromebit from boot media
+with a read-only root, and runs `setup-player.sh` in a chroot
+(`PLAYOUT_IN_CHROOT=1`). Same rules: shellcheck clean, README in step.
+Anything the player or a service writes at run time needs a place in its
+fstab.
 
 External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authware`
 (local checkouts through `go.work`; see "Workspace" above),
