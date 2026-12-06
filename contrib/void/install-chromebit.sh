@@ -100,8 +100,23 @@ ask() {
 
 # Everything is asked for before anything is changed.
 ask PLAYOUT_CONTROLLER "Controller URL (http://… or https://…)"
-ask PLAYOUT_DISPLAY_ID "Display ID"
-ask PLAYOUT_DISPLAY_TOKEN "Display token" silent
+if [ -z "${PLAYOUT_DISPLAY_TOKEN:-}" ] && [ -n "${PLAYOUT_PROVISION_TOKEN:-}" ]; then
+	# The controller makes the display and its token, further down.
+	PROVISION=1
+	[ -n "${PLAYOUT_DISPLAY_ID:-}" ] || [ -z "$MAC" ] || PLAYOUT_DISPLAY_ID=cb-$MAC
+	ask PLAYOUT_DISPLAY_ID "Display ID"
+	case $PLAYOUT_DISPLAY_ID in
+	*[!A-Za-z0-9-]*) die "a display ID is letters, digits and hyphens" ;;
+	esac
+	case $PLAYOUT_CONTROLLER in
+	https://* | wss://*) ;;
+	*) warn "the controller is not https: both tokens cross the network in the clear" ;;
+	esac
+else
+	PROVISION=0
+	ask PLAYOUT_DISPLAY_ID "Display ID"
+	ask PLAYOUT_DISPLAY_TOKEN "Display token" silent
+fi
 if [ -z "${WIFI_PROFILE:-}" ]; then
 	ask WIFI_SSID "Wi-Fi network name"
 	if [ "${WIFI_OPEN:-0}" != 1 ]; then
@@ -248,7 +263,7 @@ if [ "$(date +%Y)" -lt 2026 ]; then
 fi
 
 say "installing the tools the installer needs"
-set -- vboot-utils e2fsprogs util-linux
+set -- vboot-utils e2fsprogs util-linux curl
 if ! xbps-install -Sy "$@"; then
 	# xbps refuses to install anything while it is itself out of date.
 	xbps-install -Syu xbps
@@ -293,6 +308,35 @@ if [ "$YES" -ne 1 ]; then
 	printf 'Type the device name (%s) to ERASE it: ' "$DISK"
 	read -r answer
 	[ "$answer" = "$DISK" ] || die "confirmation did not match"
+fi
+
+# provision: have the controller make this display and give us its token.
+# It comes before the disk is touched, so a refusal costs nothing.
+provision() {
+	base=${PLAYOUT_CONTROLLER%/}
+	case $base in
+	ws://*) base=http://${base#ws://} ;;
+	wss://*) base=https://${base#wss://} ;;
+	esac
+	name=$(printf '%s' "${PLAYOUT_DISPLAY_NAME:-}" | sed 's/[\\"]/\\&/g')
+	# The token goes in a file: arguments show in the process list.
+	(
+		umask 077
+		printf 'Authorization: Bearer %s\n' "$PLAYOUT_PROVISION_TOKEN" >"$WORK/auth"
+	)
+	code=$(curl -sS --max-time 30 -o "$WORK/provision" -w '%{http_code}' \
+		-H "@$WORK/auth" -H 'Content-Type: application/json' \
+		--data-raw "{\"display_id\":\"$PLAYOUT_DISPLAY_ID\",\"name\":\"$name\"}" \
+		"$base/api/provision") || die "could not reach $base"
+	rm "$WORK/auth"
+	[ "$code" = 200 ] || die "the controller refused ($code): $(head -c 300 "$WORK/provision")"
+	PLAYOUT_DISPLAY_TOKEN=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' "$WORK/provision")
+	rm "$WORK/provision"
+	[ -n "$PLAYOUT_DISPLAY_TOKEN" ] || die "the controller's answer had no token"
+}
+if [ "$PROVISION" = 1 ]; then
+	say "provisioning display $PLAYOUT_DISPLAY_ID"
+	provision
 fi
 
 say "partitioning $DISK"

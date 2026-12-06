@@ -4,11 +4,16 @@
 
 PLAYOUT_CONTROLLER='https://playout.example.org'
 
-# Per device. On a stick shared by several, put these two in
-# chromebit.d/<wlan MAC without colons>.conf instead; the installer prints
-# the MAC when it starts.
-PLAYOUT_DISPLAY_ID='lobby-1'
-PLAYOUT_DISPLAY_TOKEN='the token from the Displays page'
+# Either: the controller's provisioning token (Displays page). The
+# installer makes the display, so one file serves every device.
+PLAYOUT_PROVISION_TOKEN='the provisioning token'
+#PLAYOUT_DISPLAY_ID=lobby-1       # default: cb-<wlan MAC>
+#PLAYOUT_DISPLAY_NAME='Lobby'     # default: the ID; used for new displays
+
+# Or: a display added by hand. On a stick shared by several, put these in
+# chromebit.d/<wlan MAC without colons>.conf; the installer prints the MAC.
+#PLAYOUT_DISPLAY_ID=lobby-1
+#PLAYOUT_DISPLAY_TOKEN='its token'
 
 WIFI_SSID='signage'
 WIFI_PASSPHRASE='correct horse battery staple'

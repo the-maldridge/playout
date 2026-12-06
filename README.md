@@ -355,15 +355,21 @@ the eMMC, ChromeOS included.**
 
 1. Boot Void on the Chromebit from USB (developer mode, Ctrl+U).
 2. Copy all of `contrib/void` to it, and copy `chromebit.conf.example`
-   to `chromebit.conf` there. Fill in the controller, display ID and
-   token, Wi-Fi network, and an SSH public key.
+   to `chromebit.conf` there. Fill in the controller, its provisioning
+   token (or a display's ID and token), the Wi-Fi network, and an SSH
+   public key.
 3. As root: `./install-chromebit.sh` (`-n` first shows the plan and
    changes nothing).
 
 It asks for any missing required setting, and for the device name before
 erasing. With a complete file and `ASSUME_YES=1` (or `-y`) it asks
-nothing. For several devices from one stick, put each one's ID and token
-in `chromebit.d/<wlan MAC without colons>.conf`.
+nothing.
+
+With `PLAYOUT_PROVISION_TOKEN`, one file serves every device: each becomes
+the display `cb-<wlan MAC>` unless told otherwise. Reinstalling one that
+has connected needs **Allow re-provisioning** first, and again if that
+install fails after provisioning. Without a provisioning token, per-device
+IDs and tokens can go in `chromebit.d/<wlan MAC without colons>.conf`.
 
 The player binary comes from the latest GitHub release, checked against
 its `SHA256SUMS`, unless `player-linux-armv7` is beside the script or
