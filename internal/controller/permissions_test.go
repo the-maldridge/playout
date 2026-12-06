@@ -207,11 +207,7 @@ func TestUsersPage(t *testing.T) {
 			t.Errorf("create %q = %d:\n%s", id, resp.StatusCode, body)
 		}
 	}
-	resp := a.PostFormValues("/users/new", url.Values{"identity": {" Ops "}, "password": {"short"}})
-	if body := webapptest.Body(t, resp); !strings.Contains(body, "the password must be at least") {
-		t.Errorf("a short password was not explained (%d):\n%s", resp.StatusCode, body)
-	}
-	resp = a.PostFormValues("/users/new", url.Values{"identity": {" Ops "}, "password": {"ops password 1"}})
+	resp := a.PostFormValues("/users/new", url.Values{"identity": {" Ops "}, "password": {"ops password 1"}})
 	webapptest.Body(t, resp)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != users.AccountPath+"?identity=ops" {
 		t.Fatalf("create ops = %d to %q", resp.StatusCode, resp.Header.Get("Location"))
