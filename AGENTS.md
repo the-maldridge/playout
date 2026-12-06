@@ -202,6 +202,10 @@ External: `github.com/the-maldridge/webapp` and `github.com/the-maldridge/authwa
   authenticated identity, never from a parameter.
 - Every feature module depends on the `state` module and gets the one
   `*service.Service` through `state.From(scope)`.
+- **Provisioning** (`POST /api/provision`) guards on `DISPLAYS:PROVISION`
+  and, like display routes, also requires a bearer token and the
+  `provisioner` identity. It may re-token an existing display only through
+  `Service.ProvisionDisplay`'s rules.
 - Identities are trimmed and lower-cased. Display IDs are stored lower case.
 - Never disable CSRF. Forms render `{{ csrfInput }}`.
 - **Request bodies are 1 MiB except `POST /media/upload`**, which

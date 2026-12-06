@@ -31,6 +31,8 @@ var (
 	// ErrInUse reports a delete or edit refused because something
 	// active depends on the row.
 	ErrInUse = errors.New("in use")
+	// ErrClaimed reports a display that may not be provisioned.
+	ErrClaimed = errors.New("not available for provisioning")
 )
 
 func invalid(format string, args ...any) error {

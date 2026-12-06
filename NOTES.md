@@ -2139,3 +2139,22 @@ Not verified: **nothing has run on a Chromebit.** To check on the first
 install: it boots; `findmnt /` says `ro`; Wi-Fi and DNS; the clock;
 the player plays and resumes after a power cut; what in the logs fails
 to write.
+
+### Display provisioning token
+
+Built: `POST /api/provision`, a provisioning token made on the Displays
+page, **Allow re-provisioning** on a display, and
+`PLAYOUT_PROVISION_TOKEN` in the Chromebit installer.
+- The token is the framework's own (identity `provisioner`, grant
+  `DISPLAYS:PROVISION`, never expires). The username is refused on Users.
+- Owner's choices: new displays are enabled at once; an existing one is
+  re-issued if never connected or marked. A disabled one is refused.
+- The mark is cleared when used, so an install that fails after
+  provisioning a previously connected display needs it ticked again. The
+  installer provisions after downloads and confirmation, before erasing.
+- No CSRF change: the framework skips the check for a verified bearer
+  token.
+
+Verified: `make all`; `TestProvisioning`. Not verified: the installer's
+`curl` step on a Chromebit.
+

@@ -193,6 +193,25 @@ On the controller: **Displays → Add display**. Give it an ID (for example
 it. **Edit → Replace token** replaces a lost one and disconnects the
 player using the old one.
 
+### Provisioning from an installer
+
+**Displays → Create token** under *Provisioning token* makes one
+long-lived token that can only provision displays. An installer sends it
+to the controller and gets a display token back:
+
+```sh
+curl -H "Authorization: Bearer $PROVISION_TOKEN" \
+    -d '{"display_id":"lobby-1","name":"Lobby"}' \
+    https://playout.example.org/api/provision
+# {"display_id":"lobby-1","token":"…"}
+```
+
+A new ID is added at once, enabled and in no group. An existing display
+gets a new token (the old one stops working) only if it is enabled and
+has never connected, or **Allow re-provisioning** is ticked on its edit
+page; the tick is used up by one request. Otherwise the answer is 409.
+Use it over TLS only, and revoke the token if a copy is lost.
+
 ### Running the player
 
 ```sh

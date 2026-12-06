@@ -76,6 +76,18 @@
     <p class="help">A disabled display's token stops working until it is enabled again.</p>
   </div>
 
+  {% if existed %}
+  <div class="field">
+    <div class="control">
+      <label class="checkbox">
+        <input type="checkbox" name="allow_reprovision" value="true"{% if display.AllowReprovision %} checked{% endif %}>
+        Allow re-provisioning
+      </label>
+    </div>
+    <p class="help">Lets the provisioning token replace this display's token once, for reinstalling its machine. A display that has never connected can be provisioned without it.</p>
+  </div>
+  {% endif %}
+
   <div class="field is-grouped">
     <div class="control">
       <button class="button is-primary" type="submit">{% if existed %}Save{% else %}Add display and show token{% endif %}</button>

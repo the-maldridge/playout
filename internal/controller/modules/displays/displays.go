@@ -37,7 +37,7 @@ func Module() webapp.ModuleInfo {
 	return webapp.ModuleInfo{
 		Name:         Name,
 		Dependencies: []string{state.Name, liveModule},
-		Permissions:  []auth.Perm{PermPlay, perms.Displays},
+		Permissions:  []auth.Perm{PermPlay, PermProvision, perms.Displays},
 		Factory: func(s *webapp.Scope) (any, error) {
 			svc, err := state.From(s)
 			if err != nil {
@@ -109,6 +109,8 @@ func (m *module) Routes(r webapp.Router) {
 		r.Get("/", admin(m.list))
 		r.Get("/new", admin(m.newForm))
 		r.Post("/new", admin(m.create))
+		r.Post("/provision-token", admin(m.provisionCreate))
+		r.Post("/provision-token/revoke", admin(m.provisionRevoke))
 		r.Get("/{id}/edit", admin(m.editForm))
 		r.Post("/{id}/edit", admin(m.update))
 		r.Post("/{id}/token", admin(m.rotate))
@@ -121,6 +123,7 @@ func (m *module) Routes(r webapp.Router) {
 		r.Post("/{id}/edit", admin(m.groupRename))
 		r.Post("/{id}/delete", admin(m.groupDelete))
 	})
+	r.Post("/api/provision", m.app.Guarded(PermProvision, m.app.WrapErr(m.provision)))
 	r.Get("/api/whoami", m.app.Guarded(PermPlay, m.app.WrapErr(m.whoami)))
 }
 
@@ -208,7 +211,11 @@ func (m *module) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		rows = append(rows, rw)
 	}
-	m.app.View(w, r, "@displays/list.p2", webapp.Context{"displays": rows})
+	provisioning, err := provisionToken(r.Context(), a)
+	if err != nil {
+		return err
+	}
+	m.app.View(w, r, "@displays/list.p2", webapp.Context{"displays": rows, "provisioning": provisioning})
 	return nil
 }
 
@@ -218,10 +225,15 @@ type formValues struct {
 	Name     string
 	GroupIDs []uint
 	Enabled  bool
+
+	AllowReprovision bool
 }
 
 func (v formValues) input() service.DisplayInput {
-	return service.DisplayInput{Name: v.Name, GroupIDs: v.GroupIDs, Enabled: v.Enabled}
+	return service.DisplayInput{
+		Name: v.Name, GroupIDs: v.GroupIDs, Enabled: v.Enabled,
+		AllowReprovision: v.AllowReprovision,
+	}
 }
 
 func readForm(r *http.Request) (formValues, []string) {
@@ -246,6 +258,9 @@ func readForm(r *http.Request) (formValues, []string) {
 	}
 	if v.Enabled, err = webapp.FormBool(r, "enabled"); err != nil {
 		reasons = append(reasons, "Enabled must be a yes or no.")
+	}
+	if v.AllowReprovision, err = webapp.FormBool(r, "allow_reprovision"); err != nil {
+		reasons = append(reasons, "Allow re-provisioning must be a yes or no.")
 	}
 	return v, reasons
 }
@@ -359,7 +374,10 @@ func (m *module) editForm(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return m.form(w, r, formValues{ID: d.ID, Name: d.Name, GroupIDs: groups, Enabled: d.Enabled}, true)
+	return m.form(w, r, formValues{
+		ID: d.ID, Name: d.Name, GroupIDs: groups, Enabled: d.Enabled,
+		AllowReprovision: d.AllowReprovision,
+	}, true)
 }
 
 func (m *module) update(w http.ResponseWriter, r *http.Request) error {

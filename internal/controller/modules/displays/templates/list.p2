@@ -69,4 +69,25 @@
   No displays yet. <a href="/displays/new">Add one</a> to get a token for its player.
 </div>
 {% endif %}
+
+<hr>
+<h2 class="subtitle">Provisioning token</h2>
+<p class="block">An installer with this token can add displays and receive their tokens. It can't do anything else.</p>
+{% if provisioning %}
+<p class="block">In use: <code>{{ provisioning.Prefix }}…</code>{% if provisioning.LastUsedAt|datetime %}, last used {{ provisioning.LastUsedAt|datetime }}{% endif %}</p>
+{% else %}
+<p class="block has-text-grey">None: provisioning is off.</p>
+{% endif %}
+<div class="buttons">
+  <form method="post" action="/displays/provision-token" class="mr-2">
+    {{ csrfInput }}
+    <button class="button" type="submit">{% if provisioning %}Replace token{% else %}Create token{% endif %}</button>
+  </form>
+  {% if provisioning %}
+  <form method="post" action="/displays/provision-token/revoke">
+    {{ csrfInput }}
+    <button class="button is-danger" type="submit">Revoke token</button>
+  </form>
+  {% endif %}
+</div>
 {% endblock %}

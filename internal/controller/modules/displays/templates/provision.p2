@@ -1,0 +1,28 @@
+{% extends "@core/base.p2" %}
+
+{% block title %}Provisioning token · {{ siteTitle }}{% endblock %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/displays/">Displays</a></li>
+    <li class="is-active"><a href="#" aria-current="page">Provisioning token</a></li>
+  </ul>
+</nav>
+
+<h1 class="title">Provisioning token</h1>
+
+<div class="notification is-warning is-light">
+  <p class="has-text-weight-bold">Copy this token now. It will not be shown again.</p>
+  <p>It does not expire. Replace or revoke it from the Displays page.</p>
+</div>
+
+<div class="field">
+  <label class="label" for="token">Token</label>
+  <div class="control">
+    <input class="input is-family-monospace" id="token" type="text" value="{{ token }}" readonly>
+  </div>
+</div>
+
+<a class="button is-primary" href="/displays/">Done</a>
+{% endblock %}

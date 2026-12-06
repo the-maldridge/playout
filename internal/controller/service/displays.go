@@ -18,6 +18,9 @@ type DisplayInput struct {
 	Name     string
 	GroupIDs []uint // the groups the display belongs to; may be empty
 	Enabled  bool
+	// AllowReprovision is only read by UpdateDisplay: a new display has
+	// never connected, so it can be provisioned anyway.
+	AllowReprovision bool
 }
 
 // normalize checks a display input inside tx, where the groups' existence
@@ -121,6 +124,59 @@ func (s *Service) CreateDisplay(ctx context.Context, id string, in DisplayInput)
 	return d, nil
 }
 
+// ProvisionDisplay claims a display for a machine holding the
+// provisioning token, and reports whether it had to be created. A new
+// display is enabled, in no group, and named name (its ID if empty). An
+// existing one is left as it is, and may be claimed only if it is enabled
+// and has either never connected or been marked AllowReprovision, which
+// this clears; otherwise the error is ErrClaimed. The caller issues the
+// token.
+func (s *Service) ProvisionDisplay(ctx context.Context, id, name string) (*models.Display, bool, error) {
+	id, err := NormalizeDisplayID(id)
+	if err != nil {
+		return nil, false, err
+	}
+	var d models.Display
+	created := false
+	err = s.tx(ctx, func(tx *gorm.DB) error {
+		exists, err := displayExists(tx, id)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if strings.TrimSpace(name) == "" {
+				name = id
+			}
+			in, err := DisplayInput{Name: name}.normalize(tx)
+			if err != nil {
+				return err
+			}
+			d = models.Display{ID: id, Name: in.Name, Enabled: true}
+			if err := tx.Create(&d).Error; err != nil {
+				return err
+			}
+			created = true
+			_, err = bump(tx)
+			return err
+		}
+		if err := tx.Where("id = ?", id).Take(&d).Error; err != nil {
+			return err
+		}
+		if !d.Enabled {
+			return fmt.Errorf("display %s is disabled: %w", id, ErrClaimed)
+		}
+		if d.LastSeen != nil && !d.AllowReprovision {
+			return fmt.Errorf("display %s has connected before and does not allow re-provisioning: %w", id, ErrClaimed)
+		}
+		d.AllowReprovision = false
+		return tx.Model(&d).UpdateColumn("allow_reprovision", false).Error
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &d, created, nil
+}
+
 // GetDisplay returns one display.
 func (s *Service) GetDisplay(ctx context.Context, id string) (*models.Display, error) {
 	var d models.Display
@@ -170,6 +226,7 @@ func (s *Service) UpdateDisplay(ctx context.Context, id string, in DisplayInput)
 			return notFound(err, "display "+id)
 		}
 		d.Name, d.Enabled = in.Name, in.Enabled
+		d.AllowReprovision = in.AllowReprovision
 		if err := tx.Save(&d).Error; err != nil {
 			return err
 		}

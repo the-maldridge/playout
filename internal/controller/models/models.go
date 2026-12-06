@@ -16,12 +16,15 @@ const (
 type Display struct {
 	// ID is the display's slug, lower case, and the suffix of its
 	// authentication identity.
-	ID        string `gorm:"primaryKey;size:63"`
-	Name      string `gorm:"size:255;not null"`
-	Enabled   bool   `gorm:"not null"`
-	LastSeen  *time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID       string `gorm:"primaryKey;size:63"`
+	Name     string `gorm:"size:255;not null"`
+	Enabled  bool   `gorm:"not null"`
+	LastSeen *time.Time
+	// AllowReprovision lets the provisioning token replace this
+	// display's token once, though it has connected before.
+	AllowReprovision bool `gorm:"not null;default:false"`
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // TableName pins the table name.

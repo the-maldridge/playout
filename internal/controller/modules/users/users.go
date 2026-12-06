@@ -219,6 +219,8 @@ func checkIdentity(identity string) (string, error) {
 		return "", inputError("a username is at most 255 characters")
 	case strings.ContainsAny(id, " \t\r\n"):
 		return "", inputError("a username may not contain spaces")
+	case id == displays.ProvisionIdentity:
+		return "", inputError(fmt.Sprintf("the username %q is reserved for display provisioning", id))
 	case strings.HasPrefix(id, displays.IdentityPrefix):
 		return "", inputError(fmt.Sprintf("usernames starting %q are reserved for displays", displays.IdentityPrefix))
 	}
