@@ -86,7 +86,7 @@ fi
 
 say "installing packages"
 xbps-install -Sy libwebkit2gtk41 glib-networking gst-plugins-base1 gst-plugins-good1 \
-	gst-plugins-bad1 gst-libav cage seatd socklog-void
+	gst-plugins-bad1 gst-libav mesa-dri noto-fonts-ttf cage seatd socklog-void
 
 if ! id "$USER_NAME" >/dev/null 2>&1; then
 	say "creating system user $USER_NAME"

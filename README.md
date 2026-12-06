@@ -175,6 +175,11 @@ A change applies when the account next signs in.
   controller transcodes video to.
 - `cage`, a kiosk compositor that shows one application full screen. The
   player has no full-screen mode of its own.
+- Mesa's DRI drivers (`mesa-dri` on Void), for the GPU. Without them
+  `cage` and WebKit cannot render, and the player sits on glaze's
+  loading spinner.
+- At least one font (`noto-fonts-ttf` on Void), which a minimal install
+  lacks and web pages need.
 
 Debian/Ubuntu/Raspberry Pi OS:
 
@@ -184,7 +189,7 @@ apt install libwebkit2gtk-4.1-0 glib-networking gstreamer1.0-plugins-base gstrea
 ```
 
 Void: `xbps-install libwebkit2gtk41 glib-networking gst-plugins-base1 gst-plugins-good1
-gst-plugins-bad1 gst-libav cage`.
+gst-plugins-bad1 gst-libav mesa-dri noto-fonts-ttf cage`.
 
 ### Adding a display
 
@@ -294,7 +299,7 @@ PLAYOUT_CONTROLLER=http://controller.lan:8080 PLAYOUT_DISPLAY_ID=lobby-1 \
 ```
 
 It asks for any value not given, the token without echo. Then it:
-- installs WebKitGTK, `glib-networking`, GStreamer, `cage`, `seatd` and `socklog-void`;
+- installs WebKitGTK, `glib-networking`, GStreamer, `mesa-dri`, Noto fonts, `cage`, `seatd` and `socklog-void`;
 - creates the system user `_playout` (home `/var/lib/playout-player`,
   where the cache lives);
 - installs the player as `/usr/local/bin/playout-player` and checks that

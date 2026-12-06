@@ -2125,6 +2125,11 @@ partition layout, write probes and package list it keeps.
   `/var/log` and `/var/lib/iwd` tmpfs mounts.
 - **A third partition, `/data`,** holds the player cache (it must survive
   a power cut), chrony's drift file and the random seed.
+- **`mesa-dri` and `noto-fonts-ttf`** are in `setup-player.sh`'s packages.
+  A Chromebit installed without them showed glaze's loading spinner
+  forever: no `WebKitWebProcess` ran, the player's log held only
+  "player started", and the headend still said "fallback", because that
+  status is the Go side's, not proof the shell painted.
 - **VT switching** is off in cage unless started with `-s`; `PLAYOUT_VT_SWITCH=1`
   in `player.env` (installer: `VT_SWITCH=1`) turns it on. Off by default,
   as a kiosk's console should be; with no root password hash there is
