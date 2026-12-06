@@ -466,6 +466,7 @@ PLAYOUT_IN_CHROOT=1 \
 	PLAYOUT_CONTROLLER=$PLAYOUT_CONTROLLER \
 	PLAYOUT_DISPLAY_ID=$PLAYOUT_DISPLAY_ID \
 	PLAYOUT_DISPLAY_TOKEN=$PLAYOUT_DISPLAY_TOKEN \
+	PLAYOUT_VT_SWITCH=${VT_SWITCH:-} \
 	chroot "$MNT" /bin/sh /usr/local/bin/playout-setup /root/player-linux-armv7
 rm "$MNT/root/player-linux-armv7"
 

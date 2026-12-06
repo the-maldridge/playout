@@ -16,7 +16,9 @@
 # It keeps an existing player.env unless all three values are given.
 #
 # Any other variable in player.env, such as WLR_RENDERER=pixman, reaches
-# cage and the player.
+# cage and the player. PLAYOUT_VT_SWITCH=1 there lets Ctrl+Alt+F2 (and so
+# on) leave the player for a login prompt; cage forbids that by default.
+# Give PLAYOUT_VT_SWITCH in the environment to have it written to player.env.
 #
 # PLAYOUT_IN_CHROOT=1 is for installing into a system that is not running,
 # from a chroot (install-chromebit.sh does): services are enabled for the
@@ -105,6 +107,7 @@ if [ "$WRITE_ENV" = 1 ]; then
 		echo "PLAYOUT_CONTROLLER=$(quote "$PLAYOUT_CONTROLLER")"
 		echo "PLAYOUT_DISPLAY_ID=$(quote "$PLAYOUT_DISPLAY_ID")"
 		echo "PLAYOUT_DISPLAY_TOKEN=$(quote "$PLAYOUT_DISPLAY_TOKEN")"
+		[ -z "${PLAYOUT_VT_SWITCH:-}" ] || echo "PLAYOUT_VT_SWITCH=$(quote "$PLAYOUT_VT_SWITCH")"
 	} >"$ENV_FILE.new"
 	umask 022
 	mv "$ENV_FILE.new" "$ENV_FILE"
@@ -131,9 +134,12 @@ export HOME=$HOME_DIR
 set -a
 . $ENV_FILE
 set +a
+# cage -s allows switching to the other virtual terminals.
+CAGE_ARGS=-d
+[ "\${PLAYOUT_VT_SWITCH:-0}" = 1 ] && CAGE_ARGS="-d -s"
 # chpst drops unlisted groups: _seatd for seatd's socket, video because
 # Mesa opens /dev/dri itself.
-exec chpst -u $USER_NAME:$USER_NAME:_seatd:video cage -d -- $BIN
+exec chpst -u $USER_NAME:$USER_NAME:_seatd:video cage \$CAGE_ARGS -- $BIN
 EOF
 cat >"$SV_DIR/log/run.new" <<EOF
 #!/bin/sh

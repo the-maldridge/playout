@@ -2125,6 +2125,10 @@ partition layout, write probes and package list it keeps.
   `/var/log` and `/var/lib/iwd` tmpfs mounts.
 - **A third partition, `/data`,** holds the player cache (it must survive
   a power cut), chrony's drift file and the random seed.
+- **VT switching** is off in cage unless started with `-s`; `PLAYOUT_VT_SWITCH=1`
+  in `player.env` (installer: `VT_SWITCH=1`) turns it on. Off by default,
+  as a kiosk's console should be; with no root password hash there is
+  nothing to log in with on the other terminals either.
 - **Network on the live system:** a default route (or an iwd station that
   is `connected`) means the network is up and iwd is left alone. The
   clock is fixed before the first HTTPS fetch, since the Chromebit has no

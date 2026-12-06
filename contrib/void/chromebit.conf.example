@@ -26,6 +26,10 @@ SSH_AUTHORIZED_KEYS='ssh-ed25519 AAAA... you@example'
 #SSH_AUTHORIZED_KEYS_FILE=/path/authorized_keys
 #ROOT_PASSWORD_HASH='...'         # from: openssl passwd -6
 
+# Ctrl+Alt+F2 leaves the player for a login prompt (needs a root password
+# hash above; with only SSH keys there is nothing to log in with).
+#VT_SWITCH=1
+
 # Fully unattended:
 #ASSUME_YES=1                     # ERASE the eMMC without asking
 #POWEROFF=1                       # power off when done
